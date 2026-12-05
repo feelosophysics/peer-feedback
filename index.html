@@ -12,7 +12,7 @@
     <header class="topbar">
       <div class="topbar-title-wrap">
         <h1>동료평가 상호 피드백</h1>
-        <p class="topbar-sub">대화 녹음·받아적기 → 대화 포인트 · 양쪽 피드백 초안 · 대화 돌아보기 · 완료 즉시 음성 폐기</p>
+        <p class="topbar-sub">대화 녹음·받아적기 → 대화 포인트 · 양쪽 피드백 초안 · 대화 돌아보기 · 녹음 파일 내려받기</p>
       </div>
       <button id="connectionChip" class="conn-chip" type="button" title="연결 설정 보기">확인 중...</button>
     </header>
@@ -48,6 +48,16 @@
         <button id="btnRecoverProcess" class="btn-primary btn-sm" type="button">복구해 바로 초안 생성</button>
         <button id="btnRecoverRestoreOnly" class="btn-secondary btn-sm hidden" type="button">대본 칸으로만 복원 (이어서 녹음·편집)</button>
         <button id="btnRecoverDiscard" class="btn-danger-outline btn-sm" type="button">복구하지 않고 즉시 파기</button>
+      </div>
+    </section>
+
+    <!-- Kept Recording Banner: 지난번에 남겨 둔 녹음 알림 -->
+    <section id="keptAudioBanner" class="recovery-banner kept-banner" aria-live="polite">
+      <div class="banner-title">지난 녹음이 이 브라우저에 남아 있습니다</div>
+      <div id="keptAudioBannerDesc" class="banner-desc"></div>
+      <div id="keptAudioBannerList" class="kept-audio-list"></div>
+      <div class="banner-actions">
+        <button id="btnKeptBannerClose" class="btn-secondary btn-sm" type="button">나중에 (그대로 두기)</button>
       </div>
     </section>
 
@@ -168,6 +178,14 @@
           </div>
         </div>
 
+        <div id="keptAudioBox" class="kept-audio-box hidden">
+          <div class="kept-audio-head">
+            <strong>녹음 파일</strong>
+            <span class="help-text">받아적기 서비스에 올릴 수 있게 브라우저에 보관합니다. '삭제'나 '전체 즉시 파기'를 누를 때까지 남습니다.</span>
+          </div>
+          <div id="keptAudioList" class="kept-audio-list"></div>
+        </div>
+
         <div id="chunkStatusBox" class="chunk-status-box">
           <div><strong>멀티 구간 처리 현황</strong> (요약 완료된 구간 음성은 즉시 폐기됩니다)</div>
           <div id="chunkPills" class="chunk-pills"></div>
@@ -181,7 +199,7 @@
           </summary>
           <div class="sub-details-body">
             <div id="speechInterimLine" class="interim-line"></div>
-            <textarea id="liveTranscriptTextarea" placeholder="일반 Google Chrome에서 녹음하면 실시간 한국어 받아적기가 여기에 자동 기록됩니다. 오디오 직접 전송이 막힌 환경에서도 이 대본으로 초안을 생성하며, 필요 시 직접 대화 메모를 붙여넣을 수도 있습니다."></textarea>
+            <textarea id="liveTranscriptTextarea" placeholder="일반 Google Chrome에서 녹음하면 실시간 한국어 받아적기가 여기에 자동 기록됩니다. 화자가 구분된 대본(예: &quot;35:44 - 36:34 / Speaker 1 / 발언&quot;, &quot;[00:28] 발표자: 발언&quot;, &quot;화자1: 발언&quot;)을 붙여넣으면 한 줄 형식으로 정리하고 키 없이 대화 돌아보기를 바로 보여 줍니다."></textarea>
             <div class="transcript-actions">
               <button id="btnCopyWebLlmPrompt" class="btn-ghost btn-sm" type="button" title="키 없이 웹 LLM 채팅창에 붙여넣을 수 있게 대본과 상황·작성 규칙을 합쳐 복사합니다. 말투·분량은 3단계 설정을 따릅니다.">웹 LLM용 메시지 복사</button>
               <button id="btnGenerateFromTranscript" class="btn-secondary btn-sm" type="button">이 대본만으로 초안 생성</button>
@@ -189,6 +207,25 @@
           </div>
         </details>
       </div>
+    </section>
+
+    <!-- Labeled Transcript: 화자 라벨 대본을 알아보면 키 없이 바로 보여 주는 돌아보기 -->
+    <section id="labeledCard" class="card labeled-card hidden">
+      <div class="card-header">
+        <h2 class="card-title">화자 라벨 대본 · 대화 돌아보기 <span class="help-text">나만 보는 참고 · 키 없이 브라우저에서 계산</span></h2>
+        <span id="labeledBasisBadge" class="approx-badge">시간 기준</span>
+      </div>
+      <p id="labeledSummary" class="help-text"></p>
+      <div class="labeled-roles">
+        <div class="refl-head">
+          <span class="refl-title">화자별 역할</span>
+          <span class="help-text">질문(물음표)이 많은 사람을 평가자로 짐작했습니다. 다르면 바꿔 주세요.</span>
+        </div>
+        <div id="labeledRoleList" class="labeled-role-list"></div>
+        <button id="btnLabeledSwap" class="btn-secondary btn-sm" type="button">⇄ 평가자 ↔ 피평가자 바꾸기</button>
+      </div>
+      <div id="labeledTimeIssues" class="labeled-issues hidden"></div>
+      <div id="labeledReport" class="reflection-body"></div>
     </section>
 
     <!-- Results Section -->
@@ -284,9 +321,9 @@
       <div id="reflectionCard" class="card reflection-card">
         <div class="card-header">
           <h2 class="card-title">대화 돌아보기 <span class="help-text">나만 보는 참고 · 초안에는 들어가지 않습니다</span></h2>
-          <span class="approx-badge">문맥 추정 · 근사치</span>
+          <span id="reflectionBadge" class="approx-badge">문맥 추정 · 근사치</span>
         </div>
-        <p class="help-text">대본에는 화자 표시가 없어서 모델이 문맥으로 화자·질문·미션 관련도를 추정했고, 숫자는 브라우저가 글자 수(공백 제외)로 셌습니다. 다음 평가를 준비할 때 흐름을 훑어보는 용도로만 쓰세요.</p>
+        <p id="reflectionNote" class="help-text">대본에는 화자 표시가 없어서 모델이 문맥으로 화자·질문·미션 관련도를 추정했고, 숫자는 브라우저가 글자 수(공백 제외)로 셌습니다. 다음 평가를 준비할 때 흐름을 훑어보는 용도로만 쓰세요.</p>
         <div id="reflectionBody" class="reflection-body"></div>
       </div>
     </section>

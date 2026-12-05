@@ -46,12 +46,20 @@ import {
 import {
   clearTranscriptBackup,
   loadTranscriptBackup,
-  saveTranscriptBackup
+  recordingFileName,
+  saveTranscriptBackup,
+  summarizeKeptChunks
 } from "../src/storage.js";
+import { formatClock, parseClock, parseLabeledTranscript } from "../src/transcript.js";
 import { createSpeechController } from "../src/speech.js";
 import {
   alignTranscriptTimes,
+  buildDialogueReport,
+  buildLabeledUtterances,
   buildTimeline,
+  computeDialogueMetrics,
+  guessSpeakerRoles,
+  swapSpeakerRoles,
   computeConversationMetrics,
   mergeChecklistCoverage,
   normalizeConversationPoints,
@@ -1266,4 +1274,252 @@ test("buildWebLlmPrompt makes one paste-ready message with context, rules, answe
   const noChecklist = buildWebLlmPrompt({ numberedTranscript: "[1] 안녕하세요" });
   assert.doesNotMatch(noChecklist, /체크 항목마다/);
   assert.match(noChecklist, /다정한 대화체/);
+});
+
+// ── 화자 라벨 대본 인식 · 키 없이 계산하는 대화 돌아보기 · 녹음 보관 ──
+
+const FORMAT_A_SAMPLE = `36:35 - 36:41
+Speaker 2
+챗봇 클라우드 말고 스킬이로 관련해서 따로 어떤 AI를 쓰시는 게 있으실까요?
+36:41 - 36:42
+Speaker 1
+어떤 거예요?`;
+
+test("parseClock and formatClock read m:ss, mm:ss, h:mm:ss", () => {
+  assert.equal(parseClock("5:07"), 307);
+  assert.equal(parseClock("35:44"), 2144);
+  assert.equal(parseClock("1:02:03"), 3723);
+  assert.equal(parseClock("1:75"), null);
+  assert.equal(parseClock("abc"), null);
+  assert.equal(formatClock(2144), "35:44");
+  assert.equal(formatClock(3723), "1:02:03");
+});
+
+test("format A (Transcribe three-line blocks) becomes one labeled line per utterance", () => {
+  const long = "아주 긴 발언 ".repeat(200).trim();
+  const parsed = parseLabeledTranscript(`${FORMAT_A_SAMPLE}\n36:43 - 37:30\nSpeaker 2\n${long}\n이어지는 줄`);
+  assert.equal(parsed.format, "A");
+  assert.deepEqual(parsed.speakers, ["화자2", "화자1"]);
+  assert.equal(parsed.entries.length, 3);
+  assert.deepEqual(
+    parsed.entries.slice(0, 2).map((e) => [e.speaker, e.start, e.end]),
+    [["화자2", 2195, 2201], ["화자1", 2201, 2202]]
+  );
+  assert.equal(parsed.entries[2].text, `${long} 이어지는 줄`);
+  assert.equal(
+    parsed.normalizedText.split("\n").slice(0, 2).join("\n"),
+    "[36:35–36:41] 화자2: 챗봇 클라우드 말고 스킬이로 관련해서 따로 어떤 AI를 쓰시는 게 있으실까요?\n[36:41–36:42] 화자1: 어떤 거예요?"
+  );
+
+  // 정리된 대본을 다시 읽어도 같은 내용이 나온다(편집 후 재인식).
+  const again = parseLabeledTranscript(parsed.normalizedText);
+  assert.deepEqual(
+    again.entries.map((e) => [e.speaker, e.start, e.end, e.text]),
+    parsed.entries.map((e) => [e.speaker, e.start, e.end, e.text])
+  );
+});
+
+test("format B (Hydrogen list) reads start times and free role names, skipping decoration lines", () => {
+  const parsed = parseLabeledTranscript(`### 동료평가 대화
+---
+* **[00:28] 발표자:** 오늘은 캐시 구조를 설명드릴게요.
+* **[01:05] 질문자:** 만료는 언제 확인하나요?
+*(박수)*
+* **[01:20] 발표자:** 읽을 때 확인합니다.
+이어서 말하면 이렇습니다.`);
+  assert.equal(parsed.format, "B");
+  assert.deepEqual(parsed.speakers, ["발표자", "질문자"]);
+  assert.deepEqual(parsed.entries.map((e) => e.start), [28, 65, 80]);
+  assert.ok(parsed.entries.every((e) => e.end === null));
+  assert.equal(parsed.entries[2].text, "읽을 때 확인합니다. 이어서 말하면 이렇습니다.");
+  assert.equal(parsed.normalizedText.split("\n")[1], "[01:05] 질문자: 만료는 언제 확인하나요?");
+});
+
+test("format C one-line labels, with or without [mm:ss]", () => {
+  const plain = parseLabeledTranscript("Speaker 1: 왜 이렇게 나눴어요?\n화자2: 테스트하기 쉬워서요.\nSpeaker 1: 그렇군요");
+  assert.equal(plain.format, "C");
+  assert.deepEqual(plain.speakers, ["화자1", "화자2"]);
+  assert.equal(plain.hasTimes, false);
+  assert.equal(plain.normalizedText, "화자1: 왜 이렇게 나눴어요?\n화자2: 테스트하기 쉬워서요.\n화자1: 그렇군요");
+
+  const timed = parseLabeledTranscript("[00:05] 지우: 시작할게요\n[1:02:03] 민준: 마지막 질문 있나요?");
+  assert.deepEqual(timed.entries.map((e) => [e.speaker, e.start]), [["지우", 5], ["민준", 3723]]);
+
+  // 라벨 없는 Chrome 받아적기는 알아보지 않는다.
+  assert.equal(parseLabeledTranscript("오늘 캐시 이야기를 했고\n읽을 때 만료를 확인한다고 했다"), null);
+  assert.equal(parseLabeledTranscript(""), null);
+});
+
+test("time anomalies are kept and marked, and left out only of time-based metrics", () => {
+  const parsed = parseLabeledTranscript(`33:00 - 33:10
+Speaker 1
+설명해 주실래요?
+33:19 - 16:46
+Speaker 2
+끝이 시작보다 이른 줄입니다
+33:20 - 33:40
+Speaker 2
+네 이렇게 했습니다
+33:05 - 33:08
+Speaker 1
+거꾸로 간 줄이에요?`);
+  assert.equal(parsed.entries.length, 4);
+  assert.deepEqual(parsed.entries.map((e) => Boolean(e.timeIssue)), [false, true, false, true]);
+  assert.equal(parsed.timeIssueCount, 2);
+
+  const m = computeDialogueMetrics(parsed.entries, { 화자1: "평가자", 화자2: "피평가자" });
+  // 말한 시간: 화자1 10초(거꾸로 간 줄 제외), 화자2 20초(끝이 이른 줄 제외)
+  assert.equal(m.balance.seconds.화자1, 10);
+  assert.equal(m.balance.seconds.화자2, 20);
+  // 글자 수·질문에는 시각 이상 줄도 들어간다
+  assert.equal(m.questions.화자1.count, 2);
+  assert.ok(m.balance.chars.화자2 > "네이렇게했습니다".length);
+  assert.equal(m.timeIssueCount, 2);
+});
+
+test("one previous line that jumps ahead is the one marked, not every line after it", () => {
+  const parsed = parseLabeledTranscript("[00:10] 화자1: 가\n[50:00] 화자2: 나\n[00:20] 화자1: 다\n[00:30] 화자2: 라");
+  assert.deepEqual(parsed.entries.map((e) => Boolean(e.timeIssue)), [false, true, false, false]);
+});
+
+test("guessSpeakerRoles: two speakers by questions, three or more adds reviewee by talk time and '그 외'", () => {
+  const two = parseLabeledTranscript(`${FORMAT_A_SAMPLE}\n36:43 - 37:10\nSpeaker 1\n저는 따로 쓰는 건 없고 문서만 봐요\n37:11 - 37:15\nSpeaker 2\n그럼 테스트는 어떻게 하셨어요?`);
+  assert.deepEqual(guessSpeakerRoles(two.entries), { 화자2: "평가자", 화자1: "피평가자" });
+  // 질문 수가 같으면 덜 말한 쪽을 평가자로 본다(원본 예시는 둘 다 질문 1번, 화자1이 더 짧게 말함).
+  assert.deepEqual(guessSpeakerRoles(parseLabeledTranscript(FORMAT_A_SAMPLE).entries), { 화자2: "피평가자", 화자1: "평가자" });
+  assert.deepEqual(swapSpeakerRoles({ 화자2: "평가자", 화자1: "피평가자", 화자3: "그 외" }), {
+    화자2: "피평가자",
+    화자1: "평가자",
+    화자3: "그 외"
+  });
+
+  const three = parseLabeledTranscript(`00:00 - 00:05
+Speaker 1
+왜 그렇게 했어요? 테스트는요?
+00:06 - 01:00
+Speaker 2
+캐시를 먼저 읽고 없으면 DB를 읽도록 했습니다
+01:01 - 01:10
+Speaker 3
+저도 하나 궁금한데 로그는요?
+01:11 - 01:30
+Speaker 2
+로그는 파일로 남겼어요
+01:31 - 01:35
+Speaker 4
+좋네요`);
+  const roles = guessSpeakerRoles(three.entries);
+  assert.deepEqual(roles, { 화자1: "평가자", 화자2: "피평가자", 화자3: "그 외", 화자4: "그 외" });
+
+  const m = computeDialogueMetrics(three.entries, roles);
+  assert.deepEqual(m.speakers, ["화자1", "화자2", "화자3", "화자4"]);
+  assert.equal(m.basis, "time");
+  const report = buildDialogueReport(m);
+  assert.deepEqual(report.map((g) => g.title), ["대화 균형", "경청·대화 예절", "설명력", "질문력"]);
+  assert.ok(report[0].rows[0].value.includes("화자4"));
+  assert.deepEqual([...new Set(m.timeline.segments.map((s) => s.speaker))].sort(), ["그 외", "평가자", "피평가자"]);
+});
+
+test("computeDialogueMetrics: time-based balance, gaps, overlaps, monologues, rate, fillers and answers", () => {
+  const parsed = parseLabeledTranscript(`00:00 - 00:10
+Speaker 1
+음 그 구조는 왜 그렇게 하셨어요?
+00:12 - 00:52
+Speaker 2
+이제 약간 캐시를 먼저 보고 그 다음에 디비를 보는 식으로 했어요
+00:50 - 00:55
+Speaker 1
+테스트는요?
+00:56 - 01:16
+Speaker 2
+단위 테스트만 했습니다`);
+  const m = computeDialogueMetrics(parsed.entries, { 화자1: "평가자", 화자2: "피평가자" });
+  assert.equal(m.basis, "time");
+  assert.equal(m.balance.seconds.화자1, 15);
+  assert.equal(m.balance.seconds.화자2, 60);
+  assert.equal(Math.round(m.balance.share.화자2 * 100), 80);
+
+  // 응답 간격: 화자2는 10→12(2초), 55→56(1초). 화자1은 화자2가 끝나기 전(50 < 52)에 시작 → 겹침 1번
+  assert.equal(m.listening.available, true);
+  assert.equal(m.listening.responseGap.화자2.count, 2);
+  assert.equal(m.listening.responseGap.화자2.avgSec, 1.5);
+  assert.equal(m.listening.overlaps.화자1, 1);
+  assert.equal(m.listening.overlaps.화자2, 0);
+
+  assert.equal(m.explaining.화자2.monologueCount, 1); // 40초 발언
+  assert.equal(m.explaining.화자1.monologueCount, 0);
+  assert.ok(m.explaining.화자1.charsPerSecond > 0);
+  assert.deepEqual(m.explaining.화자1.topFillers.map(([w]) => w).sort(), ["그", "음"]);
+  assert.equal(m.explaining.화자2.fillerTotal, 3); // 이제, 약간, 그
+
+  assert.equal(m.questions.화자1.count, 2);
+  assert.equal(m.questions.화자1.answered, 2);
+  assert.equal(m.questions.화자1.avgAnswerSeconds, 30);
+
+  const rows = buildDialogueReport(m).flatMap((g) => g.rows);
+  assert.ok(rows.every((r) => !r.unavailable));
+  assert.ok(rows[0].name.includes("시간 기준"));
+});
+
+test("without times, time-only metrics say '시각 없음' and the rest count characters", () => {
+  const parsed = parseLabeledTranscript("화자1: 왜 그렇게 했어요?\n화자2: 이제 설명드리면 이렇습니다\n화자1: 그렇군요\n화자2: 네");
+  const m = computeDialogueMetrics(parsed.entries);
+  assert.equal(m.basis, "chars");
+  assert.equal(m.listening.available, false);
+  assert.equal(m.explaining.화자1.charsPerSecond, null);
+  assert.equal(m.timeline.basis, "order");
+
+  const rows = buildDialogueReport(m).flatMap((g) => g.rows);
+  const unavailable = rows.filter((r) => r.unavailable).map((r) => r.name);
+  assert.deepEqual(unavailable, ["응답 간격", "겹침·끼어들기", "30초 넘게 이어진 발언", "말 속도"]);
+  assert.ok(rows.filter((r) => r.unavailable).every((r) => r.value === "시각 없음"));
+  assert.ok(rows[0].name.includes("글자 수 기준"));
+
+  // 시작 시각만 있는 목록형은 비중은 시간 기준이지만, 끝 시각이 없어 응답 간격·겹침은 계산하지 않는다.
+  const listOnly = parseLabeledTranscript("[00:00] 가: 질문 있어요?\n[00:10] 나: 네 답합니다\n[00:40] 가: 좋아요\n[00:45] 나: 끝");
+  const lm = computeDialogueMetrics(listOnly.entries);
+  assert.equal(lm.listening.available, false);
+});
+
+test("buildLabeledUtterances maps label roles and keeps the model's relation by line", () => {
+  const parsed = parseLabeledTranscript("화자1: 왜요?\n화자2: 이렇게 했어요\n화자3: 저도요");
+  const list = buildLabeledUtterances(parsed.entries, { 화자1: "평가자", 화자2: "피평가자", 화자3: "그 외" }, [
+    { from: 1, to: 2, relation: "미션 관련", speaker: "피평가자" }
+  ]);
+  assert.deepEqual(list.map((u) => [u.speaker, u.isQuestion, u.relation]), [
+    ["평가자", true, "미션 관련"],
+    ["피평가자", false, "미션 관련"],
+    ["불명", false, null]
+  ]);
+});
+
+test("labeled transcripts tell the model (and the web LLM message) to trust labels and only pick roles", () => {
+  const roles = { 화자1: "평가자", 화자2: "피평가자" };
+  const full = buildFullAnalysisPrompt({ numberedTranscript: "[1] [00:01–00:03] 화자1: 왜요?", labeledRoles: roles });
+  assert.match(full.system, /화자 라벨은 녹음에서 화자를 구분해 붙인 것이라 믿을 수 있습니다/);
+  assert.doesNotMatch(full.system, /화자는 문맥으로 추정합니다/);
+  assert.match(full.user, /\[역할 지정 — 화자 라벨별\]\n- 화자1: 평가자\n- 화자2: 피평가자/);
+
+  const plain = buildFullAnalysisPrompt({ numberedTranscript: "[1] 왜요?" });
+  assert.match(plain.system, /화자는 문맥으로 추정합니다/);
+  assert.doesNotMatch(plain.user, /역할 지정/);
+
+  const web = buildWebLlmPrompt({ numberedTranscript: "[1] 화자1: 왜요?", labeledRoles: roles });
+  assert.match(web, /화자를 다시 추정하지 말고/);
+  assert.match(web, /1\. 역할 확인/);
+  assert.match(web, /화자 라벨 기준으로 센 근사치/);
+  assert.doesNotMatch(web, /1\. 화자 추정/);
+});
+
+test("kept recording chunks are grouped per recording and named by start time", () => {
+  const list = summarizeKeptChunks([
+    { recId: "a", seq: 0, mime: "audio/webm;codecs=opus", size: 100, startedAt: 1000, elapsedSec: 5 },
+    { recId: "a", seq: 1, mime: "audio/webm;codecs=opus", size: 50, startedAt: 1000, elapsedSec: 10 },
+    { recId: "b", seq: 0, mime: "audio/mp4", size: 10, startedAt: 2000, elapsedSec: 5 }
+  ]);
+  assert.deepEqual(list.map((r) => [r.recId, r.size, r.chunkCount, r.durationSec]), [["b", 10, 1, 5], ["a", 150, 2, 10]]);
+
+  const startedAt = new Date(2026, 11, 5, 14, 3).getTime();
+  assert.equal(recordingFileName(startedAt, "audio/webm;codecs=opus"), "peer-feedback_2026-12-05_14-03.webm");
+  assert.equal(recordingFileName(startedAt, "audio/mp4"), "peer-feedback_2026-12-05_14-03.m4a");
 });

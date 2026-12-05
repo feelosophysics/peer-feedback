@@ -92,8 +92,173 @@ export function collectElements() {
     revieweeCharCount: document.getElementById("revieweeCharCount"),
 
     reflectionCard: document.getElementById("reflectionCard"),
-    reflectionBody: document.getElementById("reflectionBody")
+    reflectionBody: document.getElementById("reflectionBody"),
+    reflectionBadge: document.getElementById("reflectionBadge"),
+    reflectionNote: document.getElementById("reflectionNote"),
+
+    keptAudioBanner: document.getElementById("keptAudioBanner"),
+    keptAudioBannerDesc: document.getElementById("keptAudioBannerDesc"),
+    keptAudioBannerList: document.getElementById("keptAudioBannerList"),
+    btnKeptBannerClose: document.getElementById("btnKeptBannerClose"),
+    keptAudioBox: document.getElementById("keptAudioBox"),
+    keptAudioList: document.getElementById("keptAudioList"),
+
+    labeledCard: document.getElementById("labeledCard"),
+    labeledBasisBadge: document.getElementById("labeledBasisBadge"),
+    labeledSummary: document.getElementById("labeledSummary"),
+    labeledRoleList: document.getElementById("labeledRoleList"),
+    btnLabeledSwap: document.getElementById("btnLabeledSwap"),
+    labeledTimeIssues: document.getElementById("labeledTimeIssues"),
+    labeledReport: document.getElementById("labeledReport")
   };
+}
+
+/**
+ * 보관 중인 녹음 목록을 그린다. recordings: summarizeKeptChunks 결과
+ * handlers: { onDownload(rec), onDelete(rec), fileNameOf(rec) }
+ */
+export function renderKeptRecordings(container, recordings = [], handlers = {}) {
+  if (!container) return;
+  container.innerHTML = "";
+  for (const rec of recordings) {
+    const row = makeEl("div", "kept-audio-row");
+    const started = new Date(rec.startedAt || Date.now());
+    const when = `${started.toLocaleDateString("ko-KR")} ${started.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}`;
+    const dur = rec.durationSec > 0 ? ` · 약 ${formatSeconds(rec.durationSec)}` : "";
+    row.appendChild(makeEl("span", "kept-audio-meta", `${when} 녹음${dur} · ${formatBytes(rec.size)}`));
+    const ext = (handlers.fileNameOf ? handlers.fileNameOf(rec) : "").split(".").pop() || "webm";
+    const btnDown = makeEl("button", "btn-primary btn-sm", `음성 내려받기(.${ext})`);
+    btnDown.type = "button";
+    btnDown.title = handlers.fileNameOf ? handlers.fileNameOf(rec) : "";
+    btnDown.addEventListener("click", () => handlers.onDownload?.(rec));
+    const btnDel = makeEl("button", "btn-danger-outline btn-sm", "삭제");
+    btnDel.type = "button";
+    btnDel.addEventListener("click", () => handlers.onDelete?.(rec));
+    row.appendChild(btnDown);
+    row.appendChild(btnDel);
+    container.appendChild(row);
+  }
+}
+
+const FORMAT_NAMES = {
+  A: "구간 시각 · 화자 · 발언 세 줄 묶음",
+  B: "[시각] 역할명: 발언 목록",
+  C: "화자: 발언 한 줄 형식"
+};
+const ROLE_CLASS = { 평가자: "sp-reviewer", 피평가자: "sp-reviewee", "그 외": "sp-unknown" };
+
+/**
+ * 화자 라벨 대본 카드. view = { parsed, roles, metrics, report, roleOptions }
+ * handlers: { onRoleChange(label, role), onSwap() }
+ * 대본에서 온 글자는 모두 textContent로만 넣는다.
+ */
+export function renderLabeledPanel(el, view, handlers = {}) {
+  if (!el.labeledCard) return;
+  if (!view) {
+    el.labeledCard.classList.add("hidden");
+    return;
+  }
+  const { parsed, roles, metrics, report, roleOptions } = view;
+  el.labeledCard.classList.remove("hidden");
+
+  el.labeledBasisBadge.textContent = metrics.basis === "time" ? "시간 기준" : "글자 수 기준";
+  const issueNote = parsed.timeIssueCount > 0 ? ` · 시각 이상 ${parsed.timeIssueCount}줄` : "";
+  el.labeledSummary.textContent =
+    `${FORMAT_NAMES[parsed.format] || "화자 라벨"} 형식으로 알아봤습니다 · 화자 ${parsed.speakers.length}명 · 발언 ${parsed.entries.length}줄${issueNote}. ` +
+    (metrics.basis === "time"
+      ? "비중·길이는 말한 시간(초)으로 셌습니다."
+      : "시각이 부족해 비중·길이는 글자 수(공백 제외)로 셌습니다.");
+
+  el.labeledRoleList.innerHTML = "";
+  for (const label of parsed.speakers) {
+    const row = makeEl("label", "labeled-role-row");
+    const chip = makeEl("span", `legend-swatch ${ROLE_CLASS[roles[label]] || "sp-unknown"}`);
+    row.appendChild(chip);
+    row.appendChild(makeEl("span", "labeled-role-name", label));
+    const q = metrics.questions[label]?.count ?? 0;
+    const sharePct = Math.round((metrics.balance.share[label] || 0) * 100);
+    row.appendChild(makeEl("span", "help-text", `질문 ${q}번 · 발언 ${sharePct}%`));
+    const sel = document.createElement("select");
+    sel.className = "labeled-role-select";
+    sel.setAttribute("aria-label", `${label}의 역할`);
+    for (const r of roleOptions) {
+      const opt = document.createElement("option");
+      opt.value = r;
+      opt.textContent = r;
+      sel.appendChild(opt);
+    }
+    sel.value = roles[label] || "그 외";
+    sel.addEventListener("change", () => handlers.onRoleChange?.(label, sel.value));
+    row.appendChild(sel);
+    el.labeledRoleList.appendChild(row);
+  }
+  el.btnLabeledSwap.classList.toggle("hidden", parsed.speakers.length < 2);
+
+  const issues = parsed.entries.filter((e) => e.timeIssue);
+  el.labeledTimeIssues.innerHTML = "";
+  el.labeledTimeIssues.classList.toggle("hidden", issues.length === 0);
+  if (issues.length > 0) {
+    el.labeledTimeIssues.appendChild(
+      makeEl("div", "refl-title", `시각 이상 ${issues.length}줄 — 버리지 않고 글자 수·질문에는 넣되, 시간 기준 지표에서만 뺐습니다.`)
+    );
+    const ul = makeEl("ul", "labeled-issue-list");
+    for (const e of issues.slice(0, 6)) {
+      const time = `${formatSeconds(e.start)}${Number.isFinite(e.end) ? `–${formatSeconds(e.end)}` : ""}`;
+      const preview = e.text.length > 40 ? `${e.text.slice(0, 40)}…` : e.text;
+      ul.appendChild(makeEl("li", "", `${e.index + 1}번째 발언 [${time}] ${e.speaker}: ${preview} (${e.timeIssue})`));
+    }
+    if (issues.length > 6) ul.appendChild(makeEl("li", "help-text", `외 ${issues.length - 6}줄`));
+    el.labeledTimeIssues.appendChild(ul);
+  }
+
+  el.labeledReport.innerHTML = "";
+  for (const group of report) {
+    const block = makeEl("div", "refl-block");
+    block.appendChild(makeEl("div", "refl-head")).appendChild(makeEl("span", "refl-title", group.title));
+    const list = makeEl("div", "metric-rows");
+    for (const row of group.rows) {
+      const item = makeEl("div", `metric-row${row.unavailable ? " metric-unavailable" : ""}`);
+      item.appendChild(makeEl("span", "metric-name", row.name));
+      item.appendChild(makeEl("strong", "metric-value", row.value));
+      if (row.note) item.appendChild(makeEl("span", "help-text metric-note", row.note));
+      list.appendChild(item);
+    }
+    block.appendChild(list);
+    el.labeledReport.appendChild(block);
+  }
+
+  const tl = metrics.timeline;
+  if (tl && tl.segments.length > 0) {
+    const block = makeEl("div", "refl-block");
+    const head = makeEl("div", "refl-head");
+    head.appendChild(makeEl("span", "refl-title", tl.basis === "time" ? "시간 흐름" : "발언 순서 흐름"));
+    head.appendChild(
+      makeEl(
+        "span",
+        "help-text",
+        tl.basis === "time"
+          ? `${formatSeconds(tl.startSec)}–${formatSeconds(tl.startSec + tl.durationSec)} · 색: 평가자 / 피평가자 / 그 외`
+          : "시각 정보가 없어 글자 수 비례로 그렸습니다 · 색: 평가자 / 피평가자 / 그 외"
+      )
+    );
+    block.appendChild(head);
+    const strip = makeEl("div", "timeline-strip lane-speaker");
+    const merged = [];
+    for (const seg of tl.segments) {
+      const last = merged[merged.length - 1];
+      if (last && last.label === seg.speaker) last.width = seg.start + seg.width - last.start;
+      else merged.push({ label: seg.speaker, start: seg.start, width: seg.width, startSec: seg.startSec });
+    }
+    for (const seg of merged) {
+      const piece = makeEl("span", `timeline-seg ${ROLE_CLASS[seg.label] || "sp-unknown"}`);
+      piece.style.left = `${seg.start * 100}%`;
+      piece.style.width = `${seg.width * 100}%`;
+      piece.title = `${Number.isFinite(seg.startSec) ? `${formatSeconds(seg.startSec)} ` : ""}${seg.label}`;
+      strip.appendChild(piece);
+    }
+    block.appendChild(strip);
+    el.labeledReport.appendChild(block);
+  }
 }
 
 export function addAuditLog(el, message, level = "info") {

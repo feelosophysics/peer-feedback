@@ -2,8 +2,10 @@ import {
   CHUNK_TIMESLICE_MS,
   SEGMENT_ROTATE_SECONDS,
   STORE_CHUNKS,
+  STORE_KEPT_AUDIO,
   STORE_NOTES
 } from "./constants.js";
+import { formatLabeledLine, parseLabeledTranscript } from "./transcript.js";
 import {
   formatBytes,
   formatDuration,
@@ -26,7 +28,13 @@ import {
   parseChecklistItems
 } from "./prompts.js";
 import {
+  ROLE_OPTIONS,
   alignTranscriptTimes,
+  buildDialogueReport,
+  buildLabeledUtterances,
+  computeDialogueMetrics,
+  guessSpeakerRoles,
+  swapSpeakerRoles,
   computeConversationMetrics,
   mergeChecklistCoverage,
   normalizeConversationPoints,
@@ -40,11 +48,17 @@ import {
   clearIdbStore,
   clearStoredGatewayConfig,
   clearTranscriptBackup,
+  deleteKeptRecording,
   deleteSegmentChunksFromIdb,
   getAllIdbRecords,
+  listKeptRecordings,
+  loadKeptRecordingBlob,
   loadStoredGatewayConfig,
   loadTranscriptBackup,
   openDb,
+  recordingFileName,
+  saveKeptAudioChunk,
+  summarizeKeptChunks,
   replaceSegmentChunksWithFullBlobInIdb,
   saveActiveChunkToIdb,
   saveExtractedNoteToIdb,
@@ -68,6 +82,8 @@ import {
   drawIdleWaveform,
   renderChunkPills,
   renderDiagnosticsBox,
+  renderKeptRecordings,
+  renderLabeledPanel,
   renderModelSelectOptions,
   renderPointsList,
   renderReflection,
@@ -83,6 +99,8 @@ import {
 } from "./ui.js";
 
 const el = collectElements();
+const DEFAULT_REFLECTION_BADGE = el.reflectionBadge?.textContent || "";
+const DEFAULT_REFLECTION_NOTE = el.reflectionNote?.textContent || "";
 
 const state = {
   db: null,
@@ -112,7 +130,12 @@ const state = {
   wakeLockSentinel: null,
   finalResult: null,
   timedLines: [], // [{ t: 녹음 경과 초, text }] 음성인식이 확정한 줄마다 기록 (타임라인용)
-  isBusy: false
+  isBusy: false,
+  // 받아적기 전용 모드에서 함께 도는 내려받기용 녹음. 구간 교체 없이 한 파일로 이어 녹음한다.
+  keep: null, // { recorder, recId, startedAt, mime, seq, saveChain }
+  keptRam: new Map(), // recId → { chunks, mime, startedAt, durationSec } (IndexedDB를 못 쓸 때 대신 보관)
+  // 화자 라벨 대본을 알아봤을 때: { parsed, roles }
+  labeled: null
 };
 
 function persistTranscriptBackupNow() {
@@ -130,10 +153,248 @@ function getChecklistItems() {
 }
 
 // 대본을 줄로 나누고, 줄마다 녹음 경과 초를 맞추고, 모델에 보낼 번호 붙은 대본을 만든다.
+// 화자 라벨 대본이면 정리된 한 줄 형식을 쓰고, 시각은 라벨의 시작 시각(시각 이상 줄은 null)을 쓴다.
 function prepareTranscript(text) {
+  const labeled = parseLabeledTranscript(text);
+  if (labeled) {
+    const lines = labeled.entries.map(formatLabeledLine);
+    const times = labeled.entries.map((e) => (e.timeIssue || !Number.isFinite(e.start) ? null : e.start));
+    return { lines, times, numbered: numberTranscriptLines(lines), labeled, roles: rolesFor(labeled) };
+  }
   const lines = splitTranscriptLines(text);
   const times = alignTranscriptTimes(lines, state.timedLines);
-  return { lines, times, numbered: numberTranscriptLines(lines) };
+  return { lines, times, numbered: numberTranscriptLines(lines), labeled: null, roles: null };
+}
+
+// 화면에서 고른 역할이 같은 화자들에 대한 것이면 그대로 쓰고, 아니면 질문 수로 새로 짐작한다.
+function rolesFor(parsed) {
+  const prev = state.labeled?.roles;
+  if (prev && parsed.speakers.every((s) => prev[s]) && Object.keys(prev).length === parsed.speakers.length) {
+    return { ...prev };
+  }
+  return guessSpeakerRoles(parsed.entries);
+}
+
+// 모델 응답의 말 묶음을 돌아보기용으로 푼다. 라벨 대본이면 화자는 라벨의 역할을 따른다.
+function utterancesFromModel(parsedModel, prepared) {
+  if (prepared.labeled) {
+    return buildLabeledUtterances(prepared.labeled.entries, prepared.roles, parsedModel.utterances);
+  }
+  return resolveUtterances(parsedModel.utterances, prepared.lines, prepared.times);
+}
+
+function rolesBannerText(roles) {
+  const byRole = (role) => Object.keys(roles).filter((label) => roles[label] === role).join(", ");
+  const others = byRole("그 외");
+  return {
+    speakerA: `평가자 — ${byRole("평가자") || "없음"} (화자 라벨 기준)`,
+    speakerB: `피평가자 — ${byRole("피평가자") || "없음"}${others ? ` · 그 외 — ${others}` : ""}`
+  };
+}
+
+// ── 화자 라벨 대본: 붙여넣으면 알아보고, 키 없이 돌아보기 지표를 보여 준다 ──
+function renderLabeledView() {
+  if (!state.labeled) {
+    renderLabeledPanel(el, null);
+    return;
+  }
+  const { parsed, roles } = state.labeled;
+  const metrics = computeDialogueMetrics(parsed.entries, roles);
+  renderLabeledPanel(
+    el,
+    { parsed, roles, metrics, report: buildDialogueReport(metrics), roleOptions: ROLE_OPTIONS },
+    { onRoleChange: changeLabeledRole, onSwap: swapLabeledRoles }
+  );
+}
+
+/** 대본 칸을 다시 읽는다. rewrite가 true면 알아본 대본을 한 줄 형식으로 정리해 칸에 다시 쓴다. */
+function refreshLabeledTranscript({ rewrite = false } = {}) {
+  const text = el.liveTranscriptTextarea.value;
+  const parsed = parseLabeledTranscript(text);
+  if (!parsed) {
+    if (state.labeled) addAuditLog(el, "화자 라벨이 없는 대본이라 라벨 돌아보기를 숨깁니다.", "info");
+    state.labeled = null;
+    renderLabeledView();
+    return null;
+  }
+  const isNew = !state.labeled;
+  const roles = rolesFor(parsed);
+  state.labeled = { parsed, roles };
+  if (rewrite && parsed.normalizedText !== text.trim()) {
+    el.liveTranscriptTextarea.value = parsed.normalizedText;
+    persistTranscriptBackupNow();
+  }
+  if (isNew || rewrite) {
+    addAuditLog(
+      el,
+      `화자 라벨 대본 인식: 형식 ${parsed.format} · 화자 ${parsed.speakers.length}명 · 발언 ${parsed.entries.length}줄` +
+        (parsed.timeIssueCount ? ` · 시각 이상 ${parsed.timeIssueCount}줄` : ""),
+      "ok"
+    );
+  }
+  renderLabeledView();
+  return parsed;
+}
+
+// 한 사람의 역할을 바꾸면, 그 역할(평가자·피평가자)을 갖고 있던 사람은 바꾼 사람의 예전 역할을 받는다.
+function changeLabeledRole(label, role) {
+  if (!state.labeled) return;
+  const roles = { ...state.labeled.roles };
+  const prevRole = roles[label];
+  if (role !== "그 외") {
+    for (const other of Object.keys(roles)) {
+      if (other !== label && roles[other] === role) roles[other] = prevRole;
+    }
+  }
+  roles[label] = role;
+  applyLabeledRoles(roles);
+}
+
+function swapLabeledRoles() {
+  if (!state.labeled) return;
+  applyLabeledRoles(swapSpeakerRoles(state.labeled.roles));
+}
+
+// 역할이 바뀌면 지표 카드와(초안이 있으면) 초안 화면의 돌아보기·역할 표시를 함께 고친다. 초안은 다시 쓰지 않는다.
+function applyLabeledRoles(roles) {
+  state.labeled.roles = roles;
+  renderLabeledView();
+  const fr = state.finalResult;
+  if (fr?.labeledRoles && fr.labeledEntries) {
+    fr.labeledRoles = { ...roles };
+    fr.inferredRoles = rolesBannerText(roles);
+    el.roleSpeakerA.textContent = fr.inferredRoles.speakerA;
+    el.roleSpeakerB.textContent = fr.inferredRoles.speakerB;
+    const relations = fr.reflection?.utterances || [];
+    fr.reflection.utterances = buildLabeledUtterances(fr.labeledEntries, roles).map((u, i) => ({
+      ...u,
+      relation: relations[i]?.relation ?? u.relation
+    }));
+    fr.reflection.metrics = computeConversationMetrics(fr.reflection.utterances);
+    renderReflection(el, fr.reflection);
+  }
+}
+
+// ── 내려받기용 녹음 (받아적기 전용 모드) ──
+function startKeepRecorder(stream) {
+  let recorder;
+  try {
+    recorder = createMediaRecorderForStream(stream, getSupportedMimeType());
+  } catch (err) {
+    addAuditLog(el, `내려받기용 녹음을 시작하지 못했습니다(받아적기는 계속): ${err.message}`, "warn");
+    return;
+  }
+  const keep = {
+    recorder,
+    recId: generateId("rec"),
+    startedAt: Date.now(),
+    mime: recorder.mimeType || "audio/webm",
+    seq: 0,
+    saveChain: Promise.resolve()
+  };
+  state.keep = keep;
+  state.keptRam.set(keep.recId, { chunks: [], mime: keep.mime, startedAt: keep.startedAt, durationSec: 0 });
+
+  // 조각은 순서대로 저장해야 이어 붙였을 때 webm 하나가 된다.
+  recorder.ondataavailable = (event) => {
+    if (!event.data || event.data.size === 0) return;
+    const seq = keep.seq++;
+    const elapsedSec = state.totalActiveSeconds;
+    const ram = state.keptRam.get(keep.recId);
+    if (ram) {
+      ram.chunks.push(event.data);
+      ram.durationSec = elapsedSec;
+    }
+    keep.saveChain = keep.saveChain
+      .then(() =>
+        saveKeptAudioChunk(state.db, {
+          recId: keep.recId,
+          seq,
+          mime: keep.mime,
+          blob: event.data,
+          startedAt: keep.startedAt,
+          elapsedSec
+        })
+      )
+      .catch((e) => addAuditLog(el, `녹음 보관 경고: ${e.message}`, "warn"));
+  };
+  recorder.start(CHUNK_TIMESLICE_MS);
+  addAuditLog(el, `내려받기용 녹음 시작 (${keep.mime} · 한 파일로 이어 녹음)`, "info");
+}
+
+function stopKeepRecorder() {
+  const keep = state.keep;
+  state.keep = null;
+  if (!keep) return Promise.resolve();
+  return new Promise((resolve) => {
+    const finish = () => keep.saveChain.then(resolve, resolve);
+    if (keep.recorder.state === "inactive") {
+      finish();
+      return;
+    }
+    keep.recorder.onstop = finish;
+    keep.recorder.stop();
+  });
+}
+
+async function getKeptRecordings() {
+  if (state.db) return await listKeptRecordings(state.db);
+  // IndexedDB를 못 쓰면 이번 탭에서 녹음한 것만 메모리에서 보여 준다.
+  const fake = [];
+  for (const [recId, r] of state.keptRam) {
+    r.chunks.forEach((blob, seq) => fake.push({ recId, seq, mime: r.mime, blob, size: blob.size, startedAt: r.startedAt, elapsedSec: r.durationSec }));
+  }
+  return summarizeKeptChunks(fake);
+}
+
+async function refreshKeptRecordings({ showBanner = false } = {}) {
+  const activeId = state.keep?.recId;
+  const list = (await getKeptRecordings()).filter((r) => r.recId !== activeId);
+  const handlers = {
+    onDownload: downloadKeptRecording,
+    onDelete: removeKeptRecording,
+    fileNameOf: (rec) => recordingFileName(rec.startedAt, rec.mime)
+  };
+  renderKeptRecordings(el.keptAudioList, list, handlers);
+  el.keptAudioBox.classList.toggle("hidden", list.length === 0);
+  if (showBanner && list.length > 0) {
+    const total = list.reduce((a, r) => a + r.size, 0);
+    el.keptAudioBannerDesc.textContent =
+      `녹음 ${list.length}개(총 ${formatBytes(total)})가 남아 있습니다. 필요하면 내려받고, 다 쓴 녹음은 삭제하세요.`;
+    renderKeptRecordings(el.keptAudioBannerList, list, handlers);
+    el.keptAudioBanner.classList.add("visible");
+  } else if (list.length === 0) {
+    el.keptAudioBanner.classList.remove("visible");
+  } else if (el.keptAudioBanner.classList.contains("visible")) {
+    renderKeptRecordings(el.keptAudioBannerList, list, handlers);
+  }
+  return list;
+}
+
+async function downloadKeptRecording(rec) {
+  const ram = state.keptRam.get(rec.recId);
+  const blob = (state.db ? await loadKeptRecordingBlob(state.db, rec.recId) : null)
+    || (ram && ram.chunks.length ? new Blob(ram.chunks, { type: ram.mime }) : null);
+  if (!blob) {
+    showError(el, "녹음 파일을 찾지 못했습니다. 이미 삭제되었을 수 있습니다.");
+    return;
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = recordingFileName(rec.startedAt, rec.mime);
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  addAuditLog(el, `녹음 내려받기: ${a.download} (${formatBytes(blob.size)})`, "ok");
+}
+
+async function removeKeptRecording(rec) {
+  await deleteKeptRecording(state.db, rec.recId);
+  state.keptRam.delete(rec.recId);
+  await refreshKeptRecordings();
+  addAuditLog(el, `보관한 녹음 삭제: ${recordingFileName(rec.startedAt, rec.mime)}`, "ok");
 }
 
 function buildReflection(utterances, rawCoverage) {
@@ -671,6 +932,8 @@ function clearLiveTranscriptUi() {
   speech.reset();
   el.speechInterimLine.textContent = "";
   el.liveTranscriptTextarea.value = "";
+  state.labeled = null;
+  renderLabeledView();
 }
 
 function stopMicStreamAndTimers() {
@@ -810,15 +1073,27 @@ async function rotateSegmentNow(isManual = false) {
  * 모델 응답을 화면 상태로 바꾼다.
  * utterances: 이미 글자 수·시각으로 풀어 둔 말 묶음(resolveUtterances 결과)
  */
-function applyFinalResult(raw, utterances = []) {
+function applyFinalResult(raw, utterances = [], prepared = null) {
+  const labeled = prepared?.labeled || null;
   state.finalResult = {
-    inferredRoles: raw.inferredRoles || { speakerA: "평가자", speakerB: "피평가자" },
+    inferredRoles: labeled
+      ? rolesBannerText(prepared.roles)
+      : raw.inferredRoles || { speakerA: "평가자", speakerB: "피평가자" },
     conversationPoints: normalizeConversationPoints(raw.conversationPoints),
     reviewerToRevieweeDraft: sanitizeDraftText(raw.reviewerToRevieweeDraft),
     revieweeToReviewerDraft: sanitizeDraftText(raw.revieweeToReviewerDraft),
-    reflection: buildReflection(utterances, raw.checklistCoverage)
+    reflection: buildReflection(utterances, raw.checklistCoverage),
+    // 라벨 대본이면 화자는 라벨 기준이고, 역할을 바꾸면 돌아보기를 다시 계산한다.
+    labeledRoles: labeled ? { ...prepared.roles } : null,
+    labeledEntries: labeled ? labeled.entries : null
   };
 
+  if (el.reflectionBadge) el.reflectionBadge.textContent = labeled ? "화자 라벨 기준" : DEFAULT_REFLECTION_BADGE;
+  if (el.reflectionNote) {
+    el.reflectionNote.textContent = labeled
+      ? "화자는 대본의 화자 라벨과 고른 역할을 따르고(그 외는 '불명'에 넣음), 질문은 물음표로 셌습니다. 미션 관련도만 모델이 표시했고, 숫자는 브라우저가 글자 수(공백 제외)로 셌습니다."
+      : DEFAULT_REFLECTION_NOTE;
+  }
   renderResults(el, state.finalResult);
 }
 
@@ -837,11 +1112,12 @@ async function analyzeTranscriptText(transcriptText) {
   const prompt = buildFullAnalysisPrompt({
     ...getDraftOptions(),
     numberedTranscript: prepared.numbered,
-    source: "transcript"
+    source: "transcript",
+    labeledRoles: prepared.roles
   });
   const { text } = await runLLM(prompt, null);
   const parsed = parseModelJson(text);
-  applyFinalResult(parsed, resolveUtterances(parsed.utterances, prepared.lines, prepared.times));
+  applyFinalResult(parsed, utterancesFromModel(parsed, prepared), prepared);
 }
 
 async function generateFromSingleAudioBlob(blob, mime, segmentIndex, transcriptText = "") {
@@ -849,7 +1125,7 @@ async function generateFromSingleAudioBlob(blob, mime, segmentIndex, transcriptT
     const prepared = prepareTranscript(transcriptText);
     const baseArgs = { ...getDraftOptions(), numberedTranscript: prepared.numbered };
     const promptAudio = buildFullAnalysisPrompt({ ...baseArgs, source: "audio" });
-    const promptTranscript = buildFullAnalysisPrompt({ ...baseArgs, source: "transcript" });
+    const promptTranscript = buildFullAnalysisPrompt({ ...baseArgs, source: "transcript", labeledRoles: prepared.roles });
 
     const { text } = await dispatchAudioOrTranscript({
       blob,
@@ -861,7 +1137,10 @@ async function generateFromSingleAudioBlob(blob, mime, segmentIndex, transcriptT
     });
     const parsed = parseModelJson(text);
 
-    applyFinalResult(parsed, resolveUtterances(parsed.utterances, prepared.lines, prepared.times));
+    // 음성을 보냈을 수 있는 모드에서는 라벨 대본 처리 대신 기존 방식으로 푼다.
+    const transcriptOnly = el.uploadModeSelect.value === "speech_text_only" || !blob || blob.size < 1024;
+    const usedLabels = prepared.labeled && transcriptOnly ? prepared : { ...prepared, labeled: null };
+    applyFinalResult(parsed, utterancesFromModel(parsed, usedLabels), usedLabels);
     await deleteSegmentChunksFromIdb(state.db, segmentIndex);
     await clearIdbStore(state.db, STORE_NOTES);
     await recalcIdbBytes();
@@ -956,6 +1235,8 @@ async function startRecording() {
       state.currentRamChunks = [];
       state.currentRamBytes = 0;
       syncStorageIndicators();
+      // 받아적기와 함께, 나중에 다른 받아적기 서비스에 올릴 수 있게 녹음도 한 파일로 남긴다.
+      startKeepRecorder(stream);
     }
     state.stopWaveformFn = startWaveform(el.waveformCanvas, stream, () => state.recordingState);
 
@@ -1009,6 +1290,7 @@ function togglePauseRecording() {
   if (state.recordingState !== "recording" && state.recordingState !== "paused") return;
   if (state.recordingState === "recording") {
     state.mediaRecorder?.pause();
+    if (state.keep?.recorder.state === "recording") state.keep.recorder.pause();
     state.recordingState = "paused";
     speech.setActive(true);
     speech.stop(true, "음성인식 일시정지");
@@ -1019,6 +1301,7 @@ function togglePauseRecording() {
     addAuditLog(el, "녹음 일시정지", "info");
   } else if (state.recordingState === "paused") {
     state.mediaRecorder?.resume();
+    if (state.keep?.recorder.state === "paused") state.keep.recorder.resume();
     state.recordingState = "recording";
     requestScreenWakeLock();
     speech.setActive(true);
@@ -1034,13 +1317,18 @@ function togglePauseRecording() {
 async function stopRecordingOnly() {
   if (state.recordingState !== "recording" && state.recordingState !== "paused") return;
   showError(el, "");
+  await stopKeepRecorder();
   stopMicStreamAndTimers();
   speech.consumeSegmentTranscript(state.currentSegmentIndex);
   persistTranscriptBackupNow();
   state.recordingState = "idle";
   syncRecordingButtons();
+  const kept = await refreshKeptRecordings();
   const hasTranscript = el.liveTranscriptTextarea.value.trim().length > 0;
   updateStatusBadge(el, "idle", hasTranscript ? "녹음 종료 · 대본 보관됨" : "녹음 종료");
+  if (kept.length > 0) {
+    addAuditLog(el, "녹음 파일을 보관했습니다. '음성 내려받기'로 저장할 수 있습니다.", "ok");
+  }
   addAuditLog(
     el,
     hasTranscript
@@ -1066,7 +1354,9 @@ async function stopAndGenerateAll() {
   try {
     const finalSegIdx = state.currentSegmentIndex;
     const { blob, mime } = await stopCurrentRecorderAndCollectBlob();
+    await stopKeepRecorder();
     stopMicStreamAndTimers();
+    await refreshKeptRecordings();
 
     const finalSegTranscript = speech.consumeSegmentTranscript(finalSegIdx);
     const fullTextareaTranscript = el.liveTranscriptTextarea.value.trim();
@@ -1128,20 +1418,24 @@ async function copyWebLlmPrompt() {
     return;
   }
 
-  const { lines, times } = prepareTranscript(transcriptText);
-  const numberedTranscript = lines
-    .map((line, idx) => {
-      const t = times[idx];
-      return Number.isFinite(t) ? `[${idx + 1}] (${formatMMSS(t)}) ${line}` : `[${idx + 1}] ${line}`;
-    })
-    .join("\n");
+  const { lines, times, labeled, roles } = prepareTranscript(transcriptText);
+  // 라벨 대본은 줄에 이미 [시각]이 들어 있어 번호만 붙인다.
+  const numberedTranscript = labeled
+    ? numberTranscriptLines(lines)
+    : lines
+        .map((line, idx) => {
+          const t = times[idx];
+          return Number.isFinite(t) ? `[${idx + 1}] (${formatMMSS(t)}) ${line}` : `[${idx + 1}] ${line}`;
+        })
+        .join("\n");
 
   const message = buildWebLlmPrompt({
     memo: el.missionMemoInput.value,
     checklistItems: getChecklistItems(),
     tone: el.toneSelect.value,
     length: el.lengthSelect.value,
-    numberedTranscript
+    numberedTranscript,
+    labeledRoles: roles
   });
   await copyTextToClipboard(message, el.btnCopyWebLlmPrompt, "웹 LLM용 메시지 복사");
   addAuditLog(el, `웹 LLM용 메시지 복사(${message.length}자, 대본 ${lines.length}줄) · 게이트웨이로는 보내지 않음`, "ok");
@@ -1199,7 +1493,7 @@ async function handleAudioFileImport(file) {
 
     const mime = file.type || (file.name.endsWith(".m4a") ? "audio/mp4" : "audio/mpeg");
     const backupText = el.liveTranscriptTextarea.value.trim();
-    const prepared = prepareTranscript(backupText);
+    const prepared = { ...prepareTranscript(backupText), labeled: null, roles: null };
     const baseArgs = { ...getDraftOptions(), numberedTranscript: prepared.numbered };
     const promptAudio = buildFullAnalysisPrompt({ ...baseArgs, source: "audio" });
     const promptTranscript = buildFullAnalysisPrompt({ ...baseArgs, source: "transcript" });
@@ -1429,7 +1723,22 @@ async function swapSpeakerRolesAndRegenerate() {
   }
 
   const reflection = state.finalResult.reflection;
-  if (reflection) {
+  if (state.finalResult.labeledRoles) {
+    // 라벨 대본: 라벨별 역할을 맞바꾸고 위쪽 라벨 돌아보기 카드도 같이 고친다.
+    const swapped = swapSpeakerRoles(state.finalResult.labeledRoles);
+    const sameSpeakers = state.labeled
+      && Object.keys(swapped).length === state.labeled.parsed.speakers.length
+      && state.labeled.parsed.speakers.every((s) => swapped[s]);
+    if (sameSpeakers) {
+      applyLabeledRoles(swapped);
+    } else {
+      state.finalResult.labeledRoles = swapped;
+      state.finalResult.inferredRoles = rolesBannerText(swapped);
+      reflection.utterances = swapUtteranceSpeakers(reflection.utterances);
+      reflection.metrics = computeConversationMetrics(reflection.utterances);
+    }
+    Object.assign(roles, state.finalResult.inferredRoles);
+  } else if (reflection) {
     reflection.utterances = swapUtteranceSpeakers(reflection.utterances);
     reflection.metrics = computeConversationMetrics(reflection.utterances);
   }
@@ -1437,7 +1746,7 @@ async function swapSpeakerRolesAndRegenerate() {
   el.roleSpeakerA.textContent = roles.speakerA;
   el.roleSpeakerB.textContent = roles.speakerB;
   renderPointsList(el, state.finalResult);
-  renderReflection(el, reflection);
+  renderReflection(el, state.finalResult.reflection);
   addAuditLog(el, "평가자 ↔ 피평가자 역할 반전 적용 → 초안 즉시 재작성 시작", "info");
 
   await regenerateDraftsFromPoints();
@@ -1461,10 +1770,12 @@ function addCustomPoint() {
   renderPointsList(el, state.finalResult);
 }
 
-async function purgeAllDataNow() {
+// keepRecordings: 복구 배너의 '파기'처럼 대본·버퍼만 지울 때는 보관한 녹음 파일을 남긴다.
+async function purgeAllDataNow({ keepRecordings = false } = {}) {
   showError(el, "");
   if (state.recordingState === "recording" || state.recordingState === "paused") {
     await stopCurrentRecorderAndCollectBlob();
+    await stopKeepRecorder();
     stopMicStreamAndTimers();
     state.recordingState = "idle";
   } else {
@@ -1487,6 +1798,11 @@ async function purgeAllDataNow() {
 
   await clearIdbStore(state.db, STORE_CHUNKS);
   await clearIdbStore(state.db, STORE_NOTES);
+  if (!keepRecordings) {
+    await clearIdbStore(state.db, STORE_KEPT_AUDIO);
+    state.keptRam.clear();
+  }
+  await refreshKeptRecordings();
   await recalcIdbBytes();
 
   el.timerDisplay.textContent = "00:00:00";
@@ -1503,7 +1819,13 @@ async function purgeAllDataNow() {
   syncConnectionIndicators();
   updateStatusBadge(el, "idle", "모든 데이터 완전 파기됨");
 
-  addAuditLog(el, "사용자 요청으로 모든 로컬 RAM, IndexedDB, 대본, 결과 초안을 즉시 영구 파기했습니다.", "ok");
+  addAuditLog(
+    el,
+    keepRecordings
+      ? "임시 버퍼·대본·결과 초안을 파기했습니다(보관한 녹음 파일은 남김)."
+      : "사용자 요청으로 모든 로컬 RAM, IndexedDB(보관 녹음 포함), 대본, 결과 초안을 즉시 영구 파기했습니다.",
+    "ok"
+  );
 }
 
 function bindEvents() {
@@ -1632,8 +1954,20 @@ function bindEvents() {
     });
   }
   el.btnRecoverDiscard.addEventListener("click", async () => {
-    await purgeAllDataNow();
+    await purgeAllDataNow({ keepRecordings: true });
     el.recoveryBanner.classList.remove("visible");
+  });
+  el.btnKeptBannerClose?.addEventListener("click", () => el.keptAudioBanner.classList.remove("visible"));
+  el.btnLabeledSwap?.addEventListener("click", swapLabeledRoles);
+
+  // 화자 라벨 대본을 붙여넣으면 알아보고 한 줄 형식으로 정리한다. 직접 고칠 때는 다시 읽기만 한다.
+  el.liveTranscriptTextarea.addEventListener("paste", () => {
+    setTimeout(() => refreshLabeledTranscript({ rewrite: true }), 0);
+  });
+  let labeledTimer = null;
+  el.liveTranscriptTextarea.addEventListener("input", () => {
+    clearTimeout(labeledTimer);
+    labeledTimer = setTimeout(() => refreshLabeledTranscript(), 400);
   });
 
   document.addEventListener("visibilitychange", () => {
@@ -1642,7 +1976,7 @@ function bindEvents() {
     }
   });
 
-  el.btnPurgeAll.addEventListener("click", purgeAllDataNow);
+  el.btnPurgeAll.addEventListener("click", () => purgeAllDataNow());
 
   el.btnSwapRoles.addEventListener("click", swapSpeakerRolesAndRegenerate);
   el.btnRegenerateDrafts.addEventListener("click", regenerateDraftsFromPoints);
@@ -1718,6 +2052,14 @@ async function init() {
   } catch (err) {
     addAuditLog(el, `IndexedDB 초기화 실패 (메모리 단독 모드로 동작): ${err.message}`, "warn");
     await checkCrashRecoveryOnLoad();
+  }
+  // 복구된 대본이 화자 라벨 대본이면 돌아보기를 바로 보여 준다.
+  if (el.liveTranscriptTextarea.value.trim()) refreshLabeledTranscript();
+  try {
+    const kept = await refreshKeptRecordings({ showBanner: true });
+    if (kept.length > 0) addAuditLog(el, `보관 중인 녹음 ${kept.length}개 발견`, "info");
+  } catch (err) {
+    addAuditLog(el, `보관 녹음 확인 실패: ${err.message}`, "warn");
   }
 
   if (getApiKey() && getGatewayBaseUrl() && state.localProxyAvailable) {

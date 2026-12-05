@@ -1,7 +1,8 @@
 export const DB_NAME = "peer_feedback_temp_db";
-export const DB_VERSION = 1;
+export const DB_VERSION = 2; // 2: 내려받기용 녹음 보관 저장소 추가
 export const STORE_CHUNKS = "active_chunks";
 export const STORE_NOTES = "extracted_notes";
+export const STORE_KEPT_AUDIO = "kept_recordings"; // 사용자가 지울 때까지 보관하는 녹음(내려받기용)
 
 export const GATEWAY_BASE_URL_STORAGE = "peer_feedback_gateway_base_url";
 export const GATEWAY_KEY_STORAGE = "peer_feedback_key_gateway";

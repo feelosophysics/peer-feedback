@@ -4,6 +4,7 @@ import {
   GATEWAY_BASE_URL_STORAGE,
   GATEWAY_KEY_STORAGE,
   STORE_CHUNKS,
+  STORE_KEPT_AUDIO,
   STORE_NOTES,
   TRANSCRIPT_BACKUP_STORAGE
 } from "./constants.js";
@@ -27,6 +28,9 @@ export function openDb() {
       }
       if (!db.objectStoreNames.contains(STORE_NOTES)) {
         db.createObjectStore(STORE_NOTES, { keyPath: "segmentIndex" });
+      }
+      if (!db.objectStoreNames.contains(STORE_KEPT_AUDIO)) {
+        db.createObjectStore(STORE_KEPT_AUDIO, { keyPath: "id" });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -101,6 +105,76 @@ export async function clearIdbStore(db, storeName) {
   if (!db) return;
   const tx = db.transaction(storeName, "readwrite");
   await idbRequest(tx.objectStore(storeName).clear());
+}
+
+// ── 내려받기용 녹음 보관 ──
+// 녹음 하나(recId)를 timeslice 조각으로 나눠 저장한다. 같은 MediaRecorder가 낸 조각을 순서대로 이으면
+// 재생 가능한 webm 파일 하나가 된다(첫 조각에 머리 정보가 있음). 사용자가 지울 때까지 남겨 둔다.
+export async function saveKeptAudioChunk(db, { recId, seq, mime, blob, startedAt, elapsedSec = 0 }) {
+  if (!db) return;
+  const tx = db.transaction(STORE_KEPT_AUDIO, "readwrite");
+  await idbRequest(tx.objectStore(STORE_KEPT_AUDIO).put({
+    id: `${recId}_${String(seq).padStart(6, "0")}`,
+    recId,
+    seq,
+    mime,
+    blob,
+    size: blob.size,
+    startedAt,
+    elapsedSec
+  }));
+}
+
+/** 저장된 조각을 녹음 단위로 묶어 요약한다(최근 녹음이 먼저). 순수 함수. */
+export function summarizeKeptChunks(records = []) {
+  const byRec = new Map();
+  for (const r of records) {
+    if (!r || !r.recId) continue;
+    const cur = byRec.get(r.recId) || { recId: r.recId, startedAt: r.startedAt || 0, mime: r.mime || "", size: 0, chunkCount: 0, durationSec: 0 };
+    cur.size += r.size || (r.blob ? r.blob.size : 0);
+    cur.chunkCount += 1;
+    cur.durationSec = Math.max(cur.durationSec, Number(r.elapsedSec) || 0);
+    if (!cur.mime && r.mime) cur.mime = r.mime;
+    byRec.set(r.recId, cur);
+  }
+  return [...byRec.values()].sort((a, b) => b.startedAt - a.startedAt);
+}
+
+export async function listKeptRecordings(db) {
+  return summarizeKeptChunks(await getAllIdbRecords(db, STORE_KEPT_AUDIO));
+}
+
+export async function loadKeptRecordingBlob(db, recId) {
+  const all = (await getAllIdbRecords(db, STORE_KEPT_AUDIO)).filter((r) => r.recId === recId);
+  if (all.length === 0) return null;
+  all.sort((a, b) => a.seq - b.seq);
+  const mime = all[0].mime || "audio/webm";
+  return new Blob(all.map((r) => r.blob), { type: mime });
+}
+
+export async function deleteKeptRecording(db, recId) {
+  if (!db) return;
+  const all = await getAllIdbRecords(db, STORE_KEPT_AUDIO);
+  const tx = db.transaction(STORE_KEPT_AUDIO, "readwrite");
+  const store = tx.objectStore(STORE_KEPT_AUDIO);
+  for (const r of all) {
+    if (r.recId === recId) await idbRequest(store.delete(r.id));
+  }
+}
+
+export function recordingExtension(mime) {
+  const m = String(mime || "").toLowerCase();
+  if (m.includes("mp4") || m.includes("aac")) return "m4a";
+  if (m.includes("ogg")) return "ogg";
+  return "webm";
+}
+
+/** 녹음 시작 시각으로 파일명을 짓는다. 예: peer-feedback_2026-12-05_14-03.webm */
+export function recordingFileName(startedAt, mime) {
+  const d = new Date(Number(startedAt) || Date.now());
+  const p = (n) => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}`;
+  return `peer-feedback_${stamp}.${recordingExtension(mime)}`;
 }
 
 export async function calcIdbChunkBytes(db) {

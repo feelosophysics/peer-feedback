@@ -1258,3 +1258,152 @@ textarea#liveTranscriptTextarea {
   flex-basis: 100%;
   padding-left: 4px;
 }
+
+/* Kept recordings (download) */
+.kept-audio-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kept-audio-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.88rem;
+}
+
+.kept-audio-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kept-audio-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+
+.kept-audio-meta {
+  flex: 1 1 220px;
+  color: var(--text-muted);
+}
+
+.kept-banner {
+  background: var(--primary-soft);
+  border-color: #bfdbfe;
+  border-left-color: var(--primary);
+}
+
+.kept-banner .banner-title,
+.kept-banner .banner-desc {
+  color: #1e3a8a;
+}
+
+/* Labeled transcript card */
+.labeled-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.labeled-card.hidden {
+  display: none;
+}
+
+.labeled-roles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.labeled-role-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.labeled-role-row {
+  display: grid;
+  grid-template-columns: 14px minmax(80px, 160px) 1fr 140px;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.88rem;
+}
+
+.labeled-role-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.labeled-role-select {
+  padding: 4px 8px;
+}
+
+.labeled-issues {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--warn-soft);
+  border: 1px solid #fcd34d;
+  font-size: 0.84rem;
+}
+
+.labeled-issue-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: #78350f;
+}
+
+.metric-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.metric-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
+.metric-name {
+  font-size: 0.8rem;
+  color: var(--text-subtle);
+}
+
+.metric-value {
+  font-size: 0.92rem;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.metric-unavailable .metric-value {
+  color: var(--text-subtle);
+  font-weight: 500;
+}
+
+@media (max-width: 760px) {
+  .labeled-role-row {
+    grid-template-columns: 14px 1fr;
+  }
+
+  .labeled-role-row .help-text,
+  .labeled-role-row .labeled-role-select {
+    grid-column: 2;
+  }
+}
