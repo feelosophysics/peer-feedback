@@ -69,12 +69,15 @@ import {
 import {
   callLLMWithFallback,
   checkLocalProxyHealth,
+  isHostedHttpsOrigin,
   fetchAvailableModels,
   resetGatewayFeatureCache,
   runGatewayDiagnostics,
   sendAudioOrTranscriptAndDispose
 } from "./api.js";
 import { createSpeechController } from "./speech.js";
+import { createQrKeySession } from "./qr-key.js";
+import { createQrKeyController } from "./qr-key-ui.js";
 import {
   addAuditLog,
   collectElements,
@@ -125,6 +128,7 @@ const state = {
   syncedModels: [],
   localProxyAvailable: false,
   localProxyRuntime: "",
+  directMode: isHostedHttpsOrigin(), // GitHub Pages 등 프록시 없는 HTTPS 페이지: 공급자 API를 직접 부른다
   gatewayAudioSupport: "unknown", // unknown | supported | unsupported
   keyProtocolScope: "unknown", // unknown | openai_ok | wrong_protocol
   wakeLockSentinel: null,
@@ -457,8 +461,54 @@ function getGatewayBaseUrl() {
   return normalizeGatewayBaseUrl(el.gatewayBaseUrlInput.value);
 }
 
+// QR로 받은 키가 있으면 그 키를 쓴다(쓸 때마다 만료 시각을 미룸). 없으면 입력칸의 키.
 function getApiKey() {
+  if (qrKey.isActive()) return qrKey.useKey();
   return el.apiKeyInput.value.trim();
+}
+
+// ── QR로 키 받기 ──
+// QR 키는 sessionStorage(qr-key.js)에만 두고, 기존 키 입력칸·localStorage 저장 경로와 섞지 않는다.
+// 사용하는 동안 입력칸을 잠가 persistInputs가 QR 키를 localStorage에 쓰는 일이 없게 한다.
+const qrKey = createQrKeyController({
+  el,
+  session: createQrKeySession({ storage: window.sessionStorage }),
+  isRecording: () => state.recordingState === "recording" || state.recordingState === "paused",
+  onLog: (msg, level) => addAuditLog(el, msg, level),
+  onApply: (rec, { restored }) => {
+    el.gatewayBaseUrlInput.value = rec.baseUrl;
+    el.gatewayBaseUrlInput.readOnly = true;
+    el.apiKeyInput.value = "";
+    el.apiKeyInput.disabled = true;
+    el.apiKeyInput.placeholder = "QR로 받은 키 사용 중 (이 탭에만 보관)";
+    el.btnToggleKey.disabled = true;
+    el.rememberKeyCheckbox.disabled = true;
+    resetConnectionState();
+    // 새로 고침 복원 때는 init이 프록시 확인 뒤에 동기화한다.
+    if (!restored && (state.localProxyAvailable || state.directMode)) handleSyncModels(true);
+  },
+  onEnd: () => {
+    // QR 이전에 쓰던 입력칸 값(있다면)을 저장소에서 다시 채운다.
+    const stored = loadStoredGatewayConfig();
+    el.gatewayBaseUrlInput.readOnly = false;
+    el.gatewayBaseUrlInput.value = stored.baseUrl;
+    el.apiKeyInput.disabled = false;
+    el.apiKeyInput.placeholder = "OpenAI 호환 키 입력 (기본: 탭 닫으면 삭제)";
+    el.apiKeyInput.value = stored.apiKey;
+    el.btnToggleKey.disabled = false;
+    el.rememberKeyCheckbox.disabled = false;
+    resetConnectionState();
+    state.syncedModels = [];
+    renderModelSelectOptions(el, []);
+  }
+});
+
+function resetConnectionState() {
+  state.keyProtocolScope = "unknown";
+  state.gatewayAudioSupport = "unknown";
+  resetGatewayFeatureCache();
+  renderDiagnosticsBox(el, null);
+  syncConnectionIndicators();
 }
 
 function getSelectedModelRaw() {
@@ -480,6 +530,7 @@ function syncConnectionIndicators() {
   updateConnectionIndicators(el, {
     localProxyAvailable: state.localProxyAvailable,
     localProxyRuntime: state.localProxyRuntime,
+    directMode: state.directMode,
     gatewayAudioSupport: state.gatewayAudioSupport,
     keyProtocolScope: state.keyProtocolScope,
     uploadMode: el.uploadModeSelect.value
@@ -522,6 +573,14 @@ async function detectLocalProxy(logResult = false) {
       addAuditLog(el, `로컬 프록시 연결 확인됨 (CORS 해결됨 · runtime: ${state.localProxyRuntime})`, "ok");
     }
     return true;
+  }
+
+  // 프록시가 없는 HTTPS 페이지(GitHub Pages)에서는 실행기 안내 대신 직접 호출로 동작한다.
+  if (state.directMode) {
+    el.proxyNoticeBanner.classList.remove("visible");
+    syncConnectionIndicators();
+    if (logResult) addAuditLog(el, "프록시 없는 HTTPS 페이지 — API를 브라우저에서 직접 부릅니다.", "info");
+    return false;
   }
 
   el.proxyNoticeBanner.classList.add("visible");
@@ -590,7 +649,7 @@ async function handleSyncModels(silent = false) {
     return [];
   }
 
-  const corsHint = res.isCorsOrNetwork && !state.localProxyAvailable
+  const corsHint = res.isCorsOrNetwork && !state.localProxyAvailable && !state.directMode
     ? " (CORS 차단 — 로컬 실행기 http://localhost:8765 에서 여세요)"
     : "";
   el.modelSyncStatus.textContent = `모델 목록 조회 실패 (기본 목록으로 진행): ${res.error?.message || ""}${corsHint}`;
@@ -685,7 +744,8 @@ async function handleDiagnoseGateway() {
       return;
     }
 
-    state.localProxyAvailable = true;
+    // 직접 호출 모드("direct")로 통과했으면 프록시가 생긴 것이 아니다.
+    state.localProxyAvailable = result.runtime !== "direct";
     state.localProxyRuntime = result.runtime || state.localProxyRuntime;
     el.proxyNoticeBanner.classList.remove("visible");
 
@@ -1801,6 +1861,7 @@ async function purgeAllDataNow({ keepRecordings = false } = {}) {
   if (!keepRecordings) {
     await clearIdbStore(state.db, STORE_KEPT_AUDIO);
     state.keptRam.clear();
+    qrKey.end("purge"); // 전체 즉시 파기에는 QR로 받은 키도 포함
   }
   await refreshKeptRecordings();
   await recalcIdbBytes();
@@ -1885,6 +1946,7 @@ function bindEvents() {
   });
 
   el.rememberKeyCheckbox.addEventListener("change", persistInputs);
+  qrKey.bind();
 
   el.btnToggleKey.addEventListener("click", () => {
     const isPw = el.apiKeyInput.type === "password";
@@ -1893,6 +1955,7 @@ function bindEvents() {
   });
 
   el.btnClearKey.addEventListener("click", () => {
+    qrKey.end("purge");
     el.apiKeyInput.value = "";
     el.gatewayBaseUrlInput.value = "";
     el.rememberKeyCheckbox.checked = false;
@@ -2035,6 +2098,7 @@ async function init() {
   if (stored.fromLocalKey) {
     addAuditLog(el, "로컬 저장소에 기억된 게이트웨이 API 키를 불러왔습니다.", "info");
   }
+  qrKey.restore();
 
   renderModelSelectOptions(el, []);
   drawIdleWaveform(el.waveformCanvas);
@@ -2062,7 +2126,7 @@ async function init() {
     addAuditLog(el, `보관 녹음 확인 실패: ${err.message}`, "warn");
   }
 
-  if (getApiKey() && getGatewayBaseUrl() && state.localProxyAvailable) {
+  if (getApiKey() && getGatewayBaseUrl() && (state.localProxyAvailable || state.directMode)) {
     handleSyncModels(true);
   }
 }

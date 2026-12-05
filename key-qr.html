@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- 이 페이지는 키를 어디로도 보내지 않는다: 네트워크 요청(connect-src)과 폼 전송을 브라우저 차원에서 막는다. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'" />
+  <meta name="referrer" content="no-referrer" />
+  <title>peer-feedback 키 QR 만들기</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 20px 16px 40px;
+      font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+      background: #f6f7f9;
+      color: #111827;
+      line-height: 1.55;
+    }
+    main { max-width: 440px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    h1 { font-size: 1.2rem; margin: 0; }
+    p { margin: 0; }
+    label { font-weight: 600; font-size: 0.9rem; display: block; margin-bottom: 4px; }
+    select, input { width: 100%; box-sizing: border-box; font-size: 1rem; padding: 10px; border: 1px solid #d1d5db; border-radius: 8px; background: #fff; }
+    button { font-size: 1rem; padding: 12px; border-radius: 8px; border: 0; cursor: pointer; }
+    .primary { background: #1d4ed8; color: #fff; }
+    .secondary { background: #e5e7eb; color: #111827; }
+    .note { font-size: 0.85rem; color: #4b5563; }
+    .warn { font-size: 0.9rem; background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; border-radius: 8px; padding: 10px 12px; }
+    .error { color: #dc2626; font-size: 0.9rem; }
+    .hidden { display: none !important; }
+    #qrWrap { background: #fff; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+    #qrCanvas { width: min(320px, 85vw); height: auto; image-rendering: pixelated; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>peer-feedback 키 QR 만들기</h1>
+    <p class="note">키를 붙여넣으면 이 폰 안에서만 QR을 만듭니다. 이 페이지는 키를 인터넷으로 보내지 않습니다(네트워크 요청을 막아 둠).</p>
+
+    <div id="formWrap">
+      <div>
+        <label for="providerSelect">API 주소</label>
+        <select id="providerSelect">
+          <option value="https://generativelanguage.googleapis.com/v1beta/openai">Gemini (Google AI Studio 키)</option>
+          <option value="https://api.openai.com">OpenAI</option>
+          <option value="custom">직접 입력</option>
+        </select>
+        <input id="customBaseInput" class="hidden" type="url" inputmode="url" placeholder="https://로 시작하는 OpenAI 호환 주소" autocomplete="off" autocapitalize="off" spellcheck="false" style="margin-top:8px" />
+      </div>
+      <div style="margin-top:12px">
+        <label for="keyInput">API 키</label>
+        <input id="keyInput" type="password" placeholder="키를 붙여넣기" autocomplete="off" autocapitalize="off" spellcheck="false" />
+      </div>
+      <p id="formError" class="error" style="margin-top:8px"></p>
+      <button id="btnMake" class="primary" type="button" style="width:100%;margin-top:12px">QR 만들기</button>
+    </div>
+
+    <div id="qrWrap" class="hidden">
+      <canvas id="qrCanvas" aria-label="API 키 QR"></canvas>
+      <p class="note">PC의 peer-feedback에서 <strong>QR로 키 받기</strong>를 누르고 카메라에 비추세요. 화면 밝기를 올리면 잘 읽힙니다.</p>
+      <p id="qrTimer" class="note"></p>
+      <button id="btnClear" class="secondary" type="button" style="width:100%">QR 지우기</button>
+    </div>
+
+    <p class="warn">QR 화면을 <strong>저장하거나 캡처하지 마세요.</strong> 사진은 클라우드로 자동 백업될 수 있고, QR에는 키가 그대로 들어 있습니다.</p>
+    <p class="note">키는 공급자 콘솔에서 peer-feedback 전용으로 따로 발급하고 월 지출 한도(예: 약 $5)를 걸어 두세요. 다 쓰면 콘솔에서 키를 지우거나 새로 발급하면 됩니다.</p>
+  </main>
+
+  <script src="./vendor/qrcode.js"></script>
+  <script type="module" src="./src/key-qr-page.js"></script>
+</body>
+</html>

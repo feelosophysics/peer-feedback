@@ -1407,3 +1407,86 @@ textarea#liveTranscriptTextarea {
     grid-column: 2;
   }
 }
+
+/* QR로 키 받기 */
+.qr-key-box {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-alt);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qr-key-box p {
+  margin: 0;
+}
+
+.qr-key-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.qr-key-title {
+  font-weight: 600;
+}
+
+.qr-key-scanner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: flex-start;
+}
+
+.qr-key-video {
+  width: min(360px, 100%);
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 8px;
+  background: #111827;
+  transform: scaleX(-1); /* 거울처럼 보여야 QR을 맞추기 쉽다(인식은 원본 프레임으로 함) */
+}
+
+.qr-key-phone {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 260px;
+}
+
+.qr-key-phone-qr svg {
+  width: 120px;
+  height: 120px;
+  background: #fff;
+}
+
+.qr-key-url {
+  word-break: break-all;
+}
+
+.qr-key-active {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.qr-key-status {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.qr-key-status:empty {
+  display: none;
+}
+
+.qr-key-status[data-level="warn"] {
+  color: var(--warn);
+}
+
+.qr-key-status[data-level="ok"] {
+  color: var(--success);
+}

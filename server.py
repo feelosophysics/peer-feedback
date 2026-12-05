@@ -34,6 +34,9 @@ PATH_TRAVERSAL_RE = re.compile(r"\.\.|\\|%2e|%2f|%5c", re.IGNORECASE)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_HTML_PATH = os.path.join(BASE_DIR, "index.html")
 STYLES_CSS_PATH = os.path.join(BASE_DIR, "styles.css")
+# 폰용 키 QR 페이지와 QR 생성 라이브러리(정해진 두 파일만 제공)
+KEY_QR_HTML_PATH = os.path.join(BASE_DIR, "key-qr.html")
+QRCODE_JS_PATH = os.path.join(BASE_DIR, "vendor", "qrcode.js")
 SRC_DIR = os.path.realpath(os.path.join(BASE_DIR, "src"))
 SSL_CONTEXT = ssl.create_default_context()
 
@@ -168,6 +171,14 @@ def create_handler_class(restricted_hosts: set[str]):
 
             if pathname == "/styles.css":
                 self._serve_static_file(STYLES_CSS_PATH, "text/css; charset=utf-8", "styles.css")
+                return
+
+            if pathname == "/key-qr.html":
+                self._serve_static_file(KEY_QR_HTML_PATH, "text/html; charset=utf-8", "key-qr.html")
+                return
+
+            if pathname == "/vendor/qrcode.js":
+                self._serve_static_file(QRCODE_JS_PATH, "text/javascript; charset=utf-8", "vendor/qrcode.js")
                 return
 
             if pathname.startswith("/src/"):

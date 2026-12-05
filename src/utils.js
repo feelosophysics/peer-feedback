@@ -46,6 +46,11 @@ export function normalizeGatewayBaseUrl(raw) {
     val = `https://${val}`;
   }
   val = val.replace(/\/+$/, "");
+  // Gemini의 OpenAI 호환 주소: 끝점까지 붙여 넣었으면 떼고, 호스트만 넣었으면 .../v1beta/openai로 채운다.
+  val = val.replace(/(\/openai)\/(?:chat\/completions|models)$/i, "$1");
+  if (/^https:\/\/generativelanguage\.googleapis\.com$/i.test(val)) {
+    return `${val}/v1beta/openai`;
+  }
   val = val.replace(/\/v1\/(?:chat\/completions|messages|models)$/i, "");
   val = val.replace(/\/v1$/i, "");
   val = val.replace(/\/+$/, "");
@@ -76,7 +81,8 @@ export function parseGeminiVersion(modelId) {
 
 export function isGatewayChatModelAllowed(id) {
   if (!id) return false;
-  if (/tts|image|imagen|veo|sora|embedding|whisper|moderation|realtime|audio/i.test(id)) {
+  // babbage·davinci·transcribe·search·computer-use: OpenAI에 직접 연결하면 목록에 섞여 오는 채팅용이 아닌 모델
+  if (/tts|image|imagen|veo|sora|embedding|whisper|moderation|realtime|audio|babbage|davinci|transcribe|search|computer-use/i.test(id)) {
     return false;
   }
   const gemVer = parseGeminiVersion(id);

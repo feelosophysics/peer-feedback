@@ -79,6 +79,7 @@
           <div class="field">
             <label for="gatewayBaseUrlInput">게이트웨이 API Base URL</label>
             <input id="gatewayBaseUrlInput" type="text" placeholder="예: https://api.example.com (#api=주소 북마크 지원)" autocomplete="off" />
+            <span class="help-text">GitHub Pages처럼 프록시 없이 열었다면 Gemini(<code>generativelanguage.googleapis.com</code>)·OpenAI(<code>api.openai.com</code>) 공식 주소를 씁니다.</span>
           </div>
 
           <div class="field">
@@ -96,6 +97,36 @@
             <span>이 브라우저에 키·주소 기억하기 (개인 PC 전용)</span>
           </label>
           <button id="btnDiagnoseGateway" class="btn-primary" type="button">연결 테스트</button>
+        </div>
+
+        <!-- QR로 키 받기: 공용 PC에서 키를 타이핑하지 않도록 폰에서 만든 QR을 웹캠으로 읽는다 -->
+        <div class="qr-key-box">
+          <div class="qr-key-head">
+            <div>
+              <div class="qr-key-title">QR로 키 받기 <span class="help-text">공용 PC에서 키를 치지 않아도 됩니다</span></div>
+              <p class="help-text">폰에서 <code>key-qr.html</code>을 열어 키 QR을 만든 뒤 이 PC의 카메라에 비춥니다. 키는 이 탭에만 두고, <strong>끝내기</strong>·탭 닫기·30분 동안 쓰지 않으면 지웁니다.</p>
+            </div>
+            <button id="btnQrKeyStart" class="btn-secondary" type="button">QR로 키 받기</button>
+          </div>
+
+          <div id="qrKeyScanner" class="qr-key-scanner hidden">
+            <video id="qrKeyVideo" class="qr-key-video" playsinline muted></video>
+            <div class="qr-key-phone">
+              <div id="qrKeyPhoneQr" class="qr-key-phone-qr" aria-hidden="true"></div>
+              <p class="help-text">폰 카메라로 이 QR을 찍으면 키 QR 페이지가 열립니다.<br /><span id="qrKeyPhoneUrl" class="qr-key-url"></span></p>
+              <button id="btnQrKeyCancel" class="btn-secondary btn-sm" type="button">카메라 끄기</button>
+            </div>
+          </div>
+
+          <div id="qrKeyActive" class="qr-key-active hidden">
+            <span class="conn-chip ok">QR로 받은 키 사용 중</span>
+            <span id="qrKeyRemain" class="help-text"></span>
+            <button id="btnQrKeyEnd" class="btn-danger-outline btn-sm" type="button">끝내기 (키 지우기)</button>
+          </div>
+
+          <p id="qrKeyStatus" class="qr-key-status" aria-live="polite"></p>
+          <p class="help-text">키는 공급자 콘솔(Google AI Studio, OpenAI 등)에서 peer-feedback 전용으로 따로 발급하고, 월 지출 한도(예: 약 $5)를 걸어 두세요.</p>
+          <p class="help-text">음성은 Chrome 음성 인식(보통 Google 서버)으로, 대본은 고른 LLM 회사로 갑니다. QR로 받은 키는 기기에 저장하지 않고 이 탭에만 잠시 둡니다(녹음 파일은 <code>삭제</code>·<code>전체 즉시 파기</code> 전까지 이 브라우저에 남습니다).</p>
         </div>
 
         <!-- Immediate Diagnostics Feedback Box -->
@@ -354,6 +385,7 @@
       if (proxyBanner) proxyBanner.classList.add("visible");
     }
   </script>
+  <script src="./vendor/qrcode.js"></script>
   <script type="module" src="./src/app.js"></script>
 </body>
 </html>

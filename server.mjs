@@ -28,6 +28,9 @@ const __dirname = path.dirname(__filename);
 const INDEX_HTML_PATH = path.join(__dirname, "index.html");
 const STYLES_CSS_PATH = path.join(__dirname, "styles.css");
 const SRC_DIR_PATH = path.join(__dirname, "src");
+// 폰용 키 QR 페이지와 QR 생성 라이브러리(정해진 두 파일만 제공)
+const KEY_QR_HTML_PATH = path.join(__dirname, "key-qr.html");
+const QRCODE_JS_PATH = path.join(__dirname, "vendor", "qrcode.js");
 
 function parseCliArgs(argv) {
   let port = DEFAULT_PORT;
@@ -311,6 +314,12 @@ async function resolveAllowedStaticFile(pathname) {
   }
   if (pathname === "/styles.css") {
     return { ok: true, filePath: STYLES_CSS_PATH, contentType: "text/css; charset=utf-8", label: "styles.css" };
+  }
+  if (pathname === "/key-qr.html") {
+    return { ok: true, filePath: KEY_QR_HTML_PATH, contentType: "text/html; charset=utf-8", label: "key-qr.html" };
+  }
+  if (pathname === "/vendor/qrcode.js") {
+    return { ok: true, filePath: QRCODE_JS_PATH, contentType: "text/javascript; charset=utf-8", label: "vendor/qrcode.js" };
   }
   if (pathname.startsWith("/src/")) {
     const filename = pathname.slice("/src/".length);

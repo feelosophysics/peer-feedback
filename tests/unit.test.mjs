@@ -40,9 +40,16 @@ import {
   isJsonModeUnsupportedCached,
   judgeAudioProbe,
   resetGatewayFeatureCache,
+  resolveGatewayPath,
   runGatewayDiagnostics,
   sendAudioOrTranscriptAndDispose
 } from "../src/api.js";
+import {
+  QR_KEY_SESSION_STORAGE,
+  buildKeyQrPayload,
+  createQrKeySession,
+  parseKeyQrPayload
+} from "../src/qr-key.js";
 import {
   clearTranscriptBackup,
   loadTranscriptBackup,
@@ -1522,4 +1529,129 @@ test("kept recording chunks are grouped per recording and named by start time", 
   const startedAt = new Date(2026, 11, 5, 14, 3).getTime();
   assert.equal(recordingFileName(startedAt, "audio/webm;codecs=opus"), "peer-feedback_2026-12-05_14-03.webm");
   assert.equal(recordingFileName(startedAt, "audio/mp4"), "peer-feedback_2026-12-05_14-03.m4a");
+});
+
+// ── QR로 키 받기 ──
+
+function makeFakeStorage() {
+  const map = new Map();
+  return {
+    map,
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k)
+  };
+}
+
+test("key QR payload round-trips and rejects other QR codes", () => {
+  const payload = buildKeyQrPayload({ baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", apiKey: "AIza-test-0000" });
+  assert.deepEqual(parseKeyQrPayload(payload), {
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    apiKey: "AIza-test-0000"
+  });
+  assert.equal(parseKeyQrPayload("https://example.com"), null); // 일반 웹 주소 QR
+  assert.equal(parseKeyQrPayload(JSON.stringify({ base: "https://example.com", key: "k" })), null); // 표식 없음
+  assert.equal(parseKeyQrPayload(JSON.stringify({ t: "pfkey1", base: "http://example.com", key: "k" })), null); // https 아님
+  assert.equal(parseKeyQrPayload(JSON.stringify({ t: "pfkey1", base: "https://example.com", key: "a b" })), null);
+  assert.throws(() => buildKeyQrPayload({ baseUrl: "", apiKey: "k" }));
+});
+
+test("QR key session stores only in the given storage and expires after idle time", () => {
+  let clock = 1_000_000;
+  const storage = makeFakeStorage();
+  const session = createQrKeySession({ storage, now: () => clock, idleMs: 30 * 60 * 1000 });
+
+  session.save({ baseUrl: "https://api.example.com", apiKey: "sk-test" });
+  assert.equal(storage.map.size, 1);
+  assert.ok(storage.map.has(QR_KEY_SESSION_STORAGE));
+  assert.equal(session.load().apiKey, "sk-test");
+
+  // 29분 뒤 사용 → 만료 시각이 다시 30분 뒤로 밀린다
+  clock += 29 * 60 * 1000;
+  assert.equal(session.touch().apiKey, "sk-test");
+  assert.equal(session.remainingMs(), 30 * 60 * 1000);
+
+  // 그 뒤 30분 동안 쓰지 않으면 지운다
+  clock += 30 * 60 * 1000;
+  assert.equal(session.load(), null);
+  assert.equal(storage.map.size, 0);
+  assert.equal(session.touch(), null);
+  assert.equal(session.remainingMs(), 0);
+});
+
+test("QR key session clear() removes the key immediately and tolerates broken records", () => {
+  const storage = makeFakeStorage();
+  const session = createQrKeySession({ storage, now: () => 5 });
+  session.save({ baseUrl: "https://api.example.com", apiKey: "sk-test" });
+  session.clear();
+  assert.equal(storage.map.size, 0);
+  assert.equal(session.load(), null);
+
+  storage.setItem(QR_KEY_SESSION_STORAGE, "{깨진 기록");
+  assert.equal(session.load(), null);
+});
+
+test("QR key session module never touches localStorage", () => {
+  const hadLocal = Object.prototype.hasOwnProperty.call(globalThis, "localStorage");
+  const prevLocal = globalThis.localStorage;
+  const local = makeFakeStorage();
+  globalThis.localStorage = local;
+  try {
+    const session = createQrKeySession({ storage: makeFakeStorage() });
+    session.save({ baseUrl: "https://api.example.com", apiKey: "sk-test" });
+    session.touch();
+    session.clear();
+    assert.equal(local.map.size, 0);
+  } finally {
+    if (hadLocal) globalThis.localStorage = prevLocal;
+    else delete globalThis.localStorage;
+  }
+});
+
+test("Gemini OpenAI-compatible base URL is normalized and paths drop the extra /v1", () => {
+  const gemini = "https://generativelanguage.googleapis.com/v1beta/openai";
+  assert.equal(normalizeGatewayBaseUrl("generativelanguage.googleapis.com"), gemini);
+  assert.equal(normalizeGatewayBaseUrl(`${gemini}/`), gemini);
+  assert.equal(normalizeGatewayBaseUrl(`${gemini}/chat/completions`), gemini);
+  assert.equal(resolveGatewayPath(gemini, "/v1/chat/completions"), "/chat/completions");
+  assert.equal(resolveGatewayPath("https://api.openai.com", "/v1/models"), "/v1/models");
+
+  const direct = buildGatewayFetchRequest({ path: "/v1/chat/completions", baseUrl: gemini, localProxyAvailable: false });
+  assert.equal(direct.url, `${gemini}/chat/completions`);
+});
+
+test("synced models are tried before the static catalog and legacy OpenAI models are filtered", () => {
+  const pool = buildModelCandidates({ selectedModel: "auto", syncedModels: ["gemini-3-flash-preview"] });
+  assert.equal(pool[0], "gemini-3-flash-preview");
+  assert.equal(isGatewayChatModelAllowed("babbage-002"), false);
+  assert.equal(isGatewayChatModelAllowed("davinci-002"), false);
+  assert.equal(isGatewayChatModelAllowed("gpt-4o-mini-transcribe"), false);
+});
+
+test("runGatewayDiagnostics in direct mode calls the provider without the local proxy", async () => {
+  resetGatewayFeatureCache();
+  const gemini = "https://generativelanguage.googleapis.com/v1beta/openai";
+  const calls = [];
+  await withStubbedGlobals(
+    {
+      fetchImpl: async (url) => {
+        calls.push(url);
+        if (url === `${gemini}/models`) {
+          return makeJsonResponse(200, { data: [{ id: "models/gemini-3-flash-preview" }] });
+        }
+        if (url === `${gemini}/chat/completions`) {
+          return makeJsonResponse(200, { choices: [{ message: { content: '{"ok":true}' } }] });
+        }
+        throw new Error(`unexpected ${url}`);
+      }
+    },
+    async () => {
+      const result = await runGatewayDiagnostics({ baseUrl: gemini, apiKey: "test-key", directMode: true });
+      assert.equal(result.status, "text_ready");
+      assert.equal(result.runtime, "direct");
+      assert.equal(result.textProbeModel, "gemini-3-flash-preview");
+      assert.match(result.detail, /브라우저 직접 호출/);
+    }
+  );
+  assert.equal(calls.some((u) => u.startsWith("/api/")), false);
 });

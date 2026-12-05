@@ -169,8 +169,29 @@ export function isLocalhostOrigin() {
   return (proto === "http:" || proto === "https:") && (host === "localhost" || host === "127.0.0.1");
 }
 
+/**
+ * GitHub Pages처럼 로컬 프록시 없이 HTTPS로 열린 페이지인지. 이때는 공급자 API를 브라우저에서 직접 부른다
+ * (Gemini·OpenAI의 OpenAI 호환 엔드포인트는 CORS를 허용한다).
+ */
+export function isHostedHttpsOrigin() {
+  if (typeof window === "undefined" || !window.location) return false;
+  return window.location.protocol === "https:" && !isLocalhostOrigin();
+}
+
+/**
+ * 주소가 이미 버전 경로를 품은 OpenAI 호환 주소(예: Gemini의 .../v1beta/openai)면
+ * 앱이 붙이는 "/v1"을 떼고 이어 붙인다. 그 밖의 게이트웨이는 그대로 둔다.
+ */
+export function resolveGatewayPath(baseUrl, path) {
+  const normalizedPath = String(path || "").startsWith("/") ? String(path) : `/${path}`;
+  if (/\/openai$/i.test(String(baseUrl || ""))) {
+    return normalizedPath.replace(/^\/v1(?=\/)/i, "");
+  }
+  return normalizedPath;
+}
+
 export function buildGatewayFetchRequest({ path, baseUrl, localProxyAvailable, extraHeaders = {} }) {
-  const normalizedPath = String(path || "").startsWith("/") ? path : `/${path}`;
+  const normalizedPath = resolveGatewayPath(baseUrl, path);
   if (localProxyAvailable) {
     return {
       url: `/api/proxy${normalizedPath}`,
@@ -190,7 +211,8 @@ export function buildGatewayFetchRequest({ path, baseUrl, localProxyAvailable, e
 
 export function buildModelCandidates({ selectedModel, customModel = "", syncedModels = [], requireAudio = false }) {
   const staticIds = GATEWAY_MODEL_CATALOG.map((m) => m.id);
-  let pool = Array.from(new Set([...staticIds, ...syncedModels]));
+  // 동기화한 목록(공급자가 실제로 가진 모델)을 먼저 시도한다. 직접 호출하면 카탈로그 이름이 없을 수 있다.
+  let pool = Array.from(new Set([...syncedModels, ...staticIds]));
   if (requireAudio) {
     pool = pool.filter(isGatewayAudioCapableModel);
   }
@@ -212,6 +234,14 @@ export function buildModelCandidates({ selectedModel, customModel = "", syncedMo
 }
 
 export function formatCorsOrNetworkMessage(baseUrl, rawErrMsg, localProxyAvailable) {
+  // GitHub Pages처럼 프록시가 없는 페이지에서는 실행기 안내 대신 직접 연결 실패로 알린다.
+  if (!localProxyAvailable && isHostedHttpsOrigin()) {
+    return (
+      `API(${baseUrl})에 브라우저에서 직접 연결하지 못했습니다. 인터넷 연결과 주소를 확인해 주세요.\n` +
+      `브라우저 직접 호출(CORS)을 막는 게이트웨이라면 프록시가 없는 이 페이지에서는 쓸 수 없습니다(Gemini·OpenAI 공식 주소는 됩니다).\n` +
+      `(원인: ${rawErrMsg})`
+    );
+  }
   if (!localProxyAvailable) {
     return (
       `게이트웨이 API(${baseUrl})가 브라우저 직접 호출(CORS)을 차단했습니다.\n` +
@@ -537,6 +567,7 @@ export async function callLLMWithFallback({
 async function runTextCompatibilityProbe({
   baseUrl,
   apiKey,
+  localProxyAvailable = true,
   runtime,
   syncedModels,
   probeModel,
@@ -564,7 +595,7 @@ async function runTextCompatibilityProbe({
     await callGatewayOpenAiEndpoint({
       baseUrl,
       apiKey,
-      localProxyAvailable: true,
+      localProxyAvailable,
       modelId: textProbeModel,
       prompt: 'Reply with JSON: {"ok":true}',
       audioPayload: null,
@@ -622,7 +653,7 @@ async function runTextCompatibilityProbe({
       textProbeModel,
       jsonModeSupported: !jsonModeFallbackUsed,
       message: "연결 및 초안 생성 준비 완료",
-      detail: `로컬 프록시(${runtime}) · OpenAI 호환 키 · ${textProbeModel} 텍스트 초안 생성이 정상 동작합니다${jsonFallbackNote}.`,
+      detail: `${describeRuntime(runtime)} · OpenAI 호환 키 · ${textProbeModel} 텍스트 초안 생성이 정상 동작합니다${jsonFallbackNote}.`,
       nextAction: "이제 아래 '녹음 시작' 버튼을 눌러 일반 Google Chrome 실시간 받아적기로 대화를 시작하세요."
     };
   } catch (textErr) {
@@ -677,9 +708,22 @@ async function runTextCompatibilityProbe({
   }
 }
 
-export async function runGatewayDiagnostics({ baseUrl, apiKey, includeAudioProbe = false, onProgress }) {
-  onProgress?.({ step: 1, stepText: "1/3 · 로컬 프록시 연결 확인 중..." });
-  const proxy = await checkLocalProxyHealth();
+// 진단 결과 문구에 쓰는 연결 방식 이름. "direct"는 프록시 없이 브라우저에서 직접 부른 경우.
+function describeRuntime(runtime) {
+  return runtime === "direct" ? "브라우저 직접 호출" : `로컬 프록시(${runtime})`;
+}
+
+export async function runGatewayDiagnostics({
+  baseUrl,
+  apiKey,
+  includeAudioProbe = false,
+  onProgress,
+  directMode = isHostedHttpsOrigin()
+}) {
+  onProgress?.({ step: 1, stepText: directMode ? "1/3 · 직접 호출 모드 (프록시 없음)" : "1/3 · 로컬 프록시 연결 확인 중..." });
+  // 호스팅된 HTTPS 페이지에는 프록시가 없으니 확인을 건너뛰고 공급자를 직접 부른다.
+  const proxy = directMode ? { ok: true, runtime: "direct" } : await checkLocalProxyHealth();
+  const localProxyAvailable = !directMode;
   if (!proxy.ok) {
     return {
       status: "proxy_missing",
@@ -696,7 +740,7 @@ export async function runGatewayDiagnostics({ baseUrl, apiKey, includeAudioProbe
   const modelsRes = await fetchAvailableModels({
     baseUrl,
     apiKey,
-    localProxyAvailable: true
+    localProxyAvailable
   });
 
   if (modelsRes.isWrongProtocol) {
@@ -744,6 +788,7 @@ export async function runGatewayDiagnostics({ baseUrl, apiKey, includeAudioProbe
     return await runTextCompatibilityProbe({
       baseUrl,
       apiKey,
+      localProxyAvailable,
       runtime: proxy.runtime,
       syncedModels,
       probeModel: textProbeModel,
@@ -758,10 +803,10 @@ export async function runGatewayDiagnostics({ baseUrl, apiKey, includeAudioProbe
     stepText: `3/3 · 음성 전달 점검 중 (${probeModel}) — 음성 없는 요청과 토큰 수 비교...`
   });
 
-  const textProbeArgs = { baseUrl, apiKey, runtime: proxy.runtime, syncedModels, probeModel, textProbeModel, onProgress };
+  const textProbeArgs = { baseUrl, apiKey, localProxyAvailable, runtime: proxy.runtime, syncedModels, probeModel, textProbeModel, onProgress };
 
   try {
-    const judged = await probeAudioDelivery({ baseUrl, apiKey, localProxyAvailable: true, modelId: probeModel });
+    const judged = await probeAudioDelivery({ baseUrl, apiKey, localProxyAvailable, modelId: probeModel });
     const tokenNote = judged.diff === null
       ? "게이트웨이가 토큰 사용량(usage)을 돌려주지 않음"
       : `음성 없는 요청 ${judged.controlTokens}토큰 → 음성 ${AUDIO_PROBE_SECONDS}초 포함 ${judged.audioTokens}토큰 (차이 ${judged.diff}, 예상 약 ${judged.expected})`;
@@ -774,7 +819,7 @@ export async function runGatewayDiagnostics({ baseUrl, apiKey, includeAudioProbe
         probeModel,
         audioProbe: judged,
         message: "연결 및 음성 직접 분석 준비 완료",
-        detail: `로컬 프록시(${proxy.runtime}) · OpenAI 호환 키 · ${probeModel}에 음성이 실제로 전달됩니다. ${tokenNote}.`,
+        detail: `${describeRuntime(proxy.runtime)} · OpenAI 호환 키 · ${probeModel}에 음성이 실제로 전달됩니다. ${tokenNote}.`,
         nextAction: "이제 아래 '녹음 시작' 버튼을 눌러 동료평가 대화를 바로 녹음하세요."
       };
     }

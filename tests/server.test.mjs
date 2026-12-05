@@ -116,6 +116,17 @@ test("server.mjs serves static ES modules, blocks path traversal & SSRF, and nev
 
     const missingJs = await rawHttpRequest({ port: boundPort, reqPath: "/src/not-found.js" });
     assert.equal(missingJs.status, 404);
+
+    // 폰용 키 QR 페이지와 QR 생성 라이브러리
+    const keyQrRes = await rawHttpRequest({ port: boundPort, reqPath: "/key-qr.html" });
+    assert.equal(keyQrRes.status, 200);
+    assert.equal(keyQrRes.headers["content-type"], "text/html; charset=utf-8");
+    assert.match(keyQrRes.body, /connect-src 'none'/);
+    const qrLibRes = await rawHttpRequest({ port: boundPort, reqPath: "/vendor/qrcode.js" });
+    assert.equal(qrLibRes.status, 200);
+    assert.equal(qrLibRes.headers["content-type"], "text/javascript; charset=utf-8");
+    const otherVendor = await rawHttpRequest({ port: boundPort, reqPath: "/vendor/other.js" });
+    assert.notEqual(otherVendor.status, 200);
   });
 
   await t.test("blocks path traversal and non-allowlisted repository files", async () => {

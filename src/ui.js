@@ -25,6 +25,16 @@ export function collectElements() {
     btnToggleKey: document.getElementById("btnToggleKey"),
     rememberKeyCheckbox: document.getElementById("rememberKeyCheckbox"),
     btnClearKey: document.getElementById("btnClearKey"),
+    btnQrKeyStart: document.getElementById("btnQrKeyStart"),
+    btnQrKeyCancel: document.getElementById("btnQrKeyCancel"),
+    btnQrKeyEnd: document.getElementById("btnQrKeyEnd"),
+    qrKeyScanner: document.getElementById("qrKeyScanner"),
+    qrKeyVideo: document.getElementById("qrKeyVideo"),
+    qrKeyPhoneUrl: document.getElementById("qrKeyPhoneUrl"),
+    qrKeyPhoneQr: document.getElementById("qrKeyPhoneQr"),
+    qrKeyActive: document.getElementById("qrKeyActive"),
+    qrKeyRemain: document.getElementById("qrKeyRemain"),
+    qrKeyStatus: document.getElementById("qrKeyStatus"),
     btnDiagnoseGateway: document.getElementById("btnDiagnoseGateway"),
     diagnosticsResultBox: document.getElementById("diagnosticsResultBox"),
     btnSyncModels: document.getElementById("btnSyncModels"),
@@ -304,12 +314,14 @@ export function updateStorageIndicators(el, { currentRamBytes, idbCachedBytes })
 
 export function updateConnectionIndicators(
   el,
-  { localProxyAvailable, localProxyRuntime, gatewayAudioSupport, keyProtocolScope, uploadMode = "speech_text_only" }
+  { localProxyAvailable, localProxyRuntime, directMode = false, gatewayAudioSupport, keyProtocolScope, uploadMode = "speech_text_only" }
 ) {
   let summaryText = "프록시 연결됨 · 테스트 권장";
   let chipClass = "conn-chip";
+  // directMode: 프록시 없는 HTTPS 페이지에서 API를 직접 부르는 경우. 프록시 미연결을 문제로 보지 않는다.
+  const canReachApi = localProxyAvailable || directMode;
 
-  if (!localProxyAvailable) {
+  if (!canReachApi) {
     summaryText = "프록시 미연결 (CORS 차단 가능)";
     chipClass = "conn-chip warn";
   } else if (keyProtocolScope === "wrong_protocol") {
@@ -325,14 +337,16 @@ export function updateConnectionIndicators(
     summaryText = "연결됨 · Chrome 실시간 받아적기";
     chipClass = "conn-chip warn";
   } else {
-    summaryText = `프록시 연결됨 (${localProxyRuntime || "local"}) · 테스트 권장`;
+    summaryText = directMode && !localProxyAvailable
+      ? "직접 호출 모드 · 테스트 권장"
+      : `프록시 연결됨 (${localProxyRuntime || "local"}) · 테스트 권장`;
   }
 
   el.statGatewayAudio.textContent = summaryText;
   el.statGatewayAudio.className =
     (uploadMode === "speech_text_only" && keyProtocolScope === "openai_ok") || gatewayAudioSupport === "supported"
       ? "footer-stat-val safe"
-      : !localProxyAvailable || keyProtocolScope === "wrong_protocol"
+      : !canReachApi || keyProtocolScope === "wrong_protocol"
         ? "footer-stat-val danger"
         : "footer-stat-val";
 
