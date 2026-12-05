@@ -842,6 +842,7 @@ textarea#liveTranscriptTextarea {
 }
 
 .transcript-actions {
+  gap: 8px;
   display: flex;
   justify-content: flex-end;
 }

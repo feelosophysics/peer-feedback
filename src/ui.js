@@ -61,6 +61,7 @@ export function collectElements() {
     speechInterimLine: document.getElementById("speechInterimLine"),
     liveTranscriptTextarea: document.getElementById("liveTranscriptTextarea"),
     btnGenerateFromTranscript: document.getElementById("btnGenerateFromTranscript"),
+    btnCopyWebLlmPrompt: document.getElementById("btnCopyWebLlmPrompt"),
 
     btnPurgeAll: document.getElementById("btnPurgeAll"),
     statRamBytes: document.getElementById("statRamBytes"),

@@ -25,6 +25,7 @@ import {
   buildRefinePrompt,
   buildSegmentPrompt,
   buildSynthesizePrompt,
+  buildWebLlmPrompt,
   getLengthInstruction,
   getToneInstruction,
   parseChecklistItems
@@ -1236,4 +1237,33 @@ test("without usage info the recording is still sent after one check, but never 
     await sendAudioOrTranscriptAndDispose(second.args);
     assert.deepEqual(log, ["main:audio"]);
   });
+});
+
+test("buildWebLlmPrompt makes one paste-ready message with context, rules, answer format and material", () => {
+  const msg = buildWebLlmPrompt({
+    memo: "캐시 미션 · 지우",
+    checklistItems: ["만료 시점 묻기"],
+    tone: "plain_bullets",
+    length: "short",
+    numberedTranscript: "[1] (00:05) 만료는 언제 확인하셨어요\n[2] 읽을 때 확인했어요"
+  });
+  assert.equal(typeof msg, "string");
+  assert.match(msg, /대면 동료평가 대화/);
+  assert.match(msg, /화자 표시가 없습니다/);
+  assert.match(msg, /담백한 개조식/);
+  assert.match(msg, /약 300자/);
+  assert.match(msg, /대화 돌아보기/);
+  assert.match(msg, /체크 항목마다 "다룸"/);
+  assert.match(msg, /text 코드 블록/);
+  // 웹 채팅용이라 JSON 출력 지시나 내부 키 이름이 없어야 한다
+  assert.doesNotMatch(msg, /JSON/);
+  assert.doesNotMatch(msg, /reviewerToRevieweeDraft|revieweeToReviewerDraft/);
+  // 자료는 규칙 뒤, 맨 아래에 온다
+  assert.ok(msg.indexOf("[답변 형식]") < msg.indexOf("[메모]"));
+  assert.ok(msg.trimEnd().endsWith("[2] 읽을 때 확인했어요"));
+  assert.match(msg, /- 만료 시점 묻기/);
+
+  const noChecklist = buildWebLlmPrompt({ numberedTranscript: "[1] 안녕하세요" });
+  assert.doesNotMatch(noChecklist, /체크 항목마다/);
+  assert.match(noChecklist, /다정한 대화체/);
 });

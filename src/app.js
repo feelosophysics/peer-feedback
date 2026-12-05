@@ -22,6 +22,7 @@ import {
   buildRefinePrompt,
   buildSegmentPrompt,
   buildSynthesizePrompt,
+  buildWebLlmPrompt,
   parseChecklistItems
 } from "./prompts.js";
 import {
@@ -1116,6 +1117,36 @@ async function stopAndGenerateAll() {
   }
 }
 
+// API 키 없이 쓰도록, 대본과 상황·규칙을 합친 웹 LLM용 메시지를 클립보드에 복사한다.
+// 받아적은 줄에 녹음 경과 시간이 있으면 (분:초)로 붙여 흐름을 읽기 쉽게 한다.
+async function copyWebLlmPrompt() {
+  showError(el, "");
+  const transcriptText = el.liveTranscriptTextarea.value.trim();
+  if (!transcriptText) {
+    showError(el, "대본 칸이 비어 있습니다. 녹음하거나 대화 내용을 붙여넣은 뒤 누르세요.");
+    el.liveTranscriptTextarea.focus();
+    return;
+  }
+
+  const { lines, times } = prepareTranscript(transcriptText);
+  const numberedTranscript = lines
+    .map((line, idx) => {
+      const t = times[idx];
+      return Number.isFinite(t) ? `[${idx + 1}] (${formatMMSS(t)}) ${line}` : `[${idx + 1}] ${line}`;
+    })
+    .join("\n");
+
+  const message = buildWebLlmPrompt({
+    memo: el.missionMemoInput.value,
+    checklistItems: getChecklistItems(),
+    tone: el.toneSelect.value,
+    length: el.lengthSelect.value,
+    numberedTranscript
+  });
+  await copyTextToClipboard(message, el.btnCopyWebLlmPrompt, "웹 LLM용 메시지 복사");
+  addAuditLog(el, `웹 LLM용 메시지 복사(${message.length}자, 대본 ${lines.length}줄) · 게이트웨이로는 보내지 않음`, "ok");
+}
+
 async function generateFromTranscriptOnly() {
   showError(el, "");
   if (!validateCredentialsOrAlert("대본 초안 생성")) return;
@@ -1574,6 +1605,7 @@ function bindEvents() {
   el.btnStopAndGenerate.addEventListener("click", stopAndGenerateAll);
   el.btnStopOnly.addEventListener("click", stopRecordingOnly);
   el.btnGenerateFromTranscript.addEventListener("click", generateFromTranscriptOnly);
+  el.btnCopyWebLlmPrompt.addEventListener("click", copyWebLlmPrompt);
 
   el.btnImportFile.addEventListener("click", () => el.audioFileInput.click());
   el.audioFileInput.addEventListener("change", (e) => {
