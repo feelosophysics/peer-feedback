@@ -107,7 +107,7 @@ test("server.mjs serves static ES modules, blocks path traversal & SSRF, and nev
     assert.equal(cssRes.headers["content-type"], "text/css; charset=utf-8");
     assert.equal(cssRes.headers["cache-control"], "no-store");
 
-    for (const jsPath of ["/src/app.js", "/src/api.js", "/src/ui.js", "/src/audio.js", "/src/utils.js"]) {
+    for (const jsPath of ["/src/app.js", "/src/provider-openai.js", "/src/provider-gemini.js", "/src/llm.js", "/src/recorder.js", "/src/recordings.js", "/src/ui.js", "/src/audio.js", "/src/utils.js"]) {
       const jsRes = await rawHttpRequest({ port: boundPort, reqPath: jsPath });
       assert.equal(jsRes.status, 200, `${jsPath} should return 200`);
       assert.equal(jsRes.headers["content-type"], "text/javascript; charset=utf-8");

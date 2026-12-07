@@ -113,9 +113,6 @@ const POINTS_SCHEMA = `"conversationPoints": [
 const UTTERANCES_SCHEMA = `"utterances": [
     { "from": 1, "to": 3, "speaker": "평가자" | "피평가자" | "불명", "question": true, "relation": "${RELATIONS[0]}" }
   ]`;
-const UTTERANCES_AUDIO_SCHEMA = `"utterances": [
-    { "text": "그 말 묶음을 들리는 대로 짧게 받아적은 것", "speaker": "평가자" | "피평가자" | "불명", "question": false, "relation": "${RELATIONS[0]}" }
-  ]`;
 const COVERAGE_SCHEMA = `"checklistCoverage": [
     { "item": "체크 항목 원문", "covered": true, "evidence": "다뤘다면 어느 대목인지 짧게, 아니면 빈 문자열" }
   ]`;
@@ -166,32 +163,26 @@ function transcriptSection(numberedTranscript, title = "대화 대본 (줄 번�
   return `[${title}]\n${clean}`;
 }
 
-/**
- * 대화 한 번 전체를 분석해 포인트·말 단위 표시·초안을 한 번에 만든다.
- * source: "transcript"(대본만) | "audio"(첨부 음성 + 보조 대본)
- */
+/** 대본 하나 전체를 분석해 포인트·말 단위 표시·초안을 한 번에 만든다. */
 export function buildFullAnalysisPrompt({
   memo = "",
   checklistItems = [],
   tone = DEFAULT_TONE,
   length = "medium",
   numberedTranscript = "",
-  source = "transcript",
   labeledRoles = null
 } = {}) {
-  const isAudio = source === "audio";
-  const hasLines = Boolean(String(numberedTranscript || "").trim());
   const hasChecklist = checklistItems.length > 0;
   // 화자 라벨 대본이면 화자는 추정하지 않고 라벨별 역할만 정하게 한다.
-  const isLabeled = Boolean(labeledRoles) && hasLines && !isAudio;
+  const isLabeled = Boolean(labeledRoles);
   const firstStep = isLabeled
     ? "화자 라벨마다 역할을 확인합니다. 화자는 다시 추정하지 않습니다."
-    : `${isAudio ? "첨부된 음성 대화를 듣고" : "대본을 읽고"} 평가자와 피평가자를 구분합니다.`;
+    : "대본을 읽고 평가자와 피평가자를 구분합니다.";
 
   const task = `[할 일]
 1. ${firstStep}
 2. 대화 포인트를 뽑습니다.
-3. ${hasLines ? "대본 줄 번호를 기준으로 말 묶음을 표시합니다." : "음성을 말 묶음으로 나눠 표시합니다."}
+3. 대본 줄 번호를 기준으로 말 묶음을 표시합니다.
 ${hasChecklist ? "4. 체크 항목마다 대화에서 다뤘는지 표시합니다.\n5." : "4."} 두 피드백 초안을 씁니다.`;
 
   const system = joinBlocks([
@@ -200,16 +191,12 @@ ${hasChecklist ? "4. 체크 항목마다 대화에서 다뤘는지 표시합니�
     isLabeled ? LABELED_SOURCE_BLOCK : SOURCE_BLOCK,
     task,
     POINT_RULES,
-    isLabeled
-      ? LABELED_UTTERANCE_RULES
-      : hasLines
-      ? UTTERANCE_RULES
-      : "[말 단위 표시 규칙]\n- 음성을 화자나 주제가 바뀌는 곳에서 묶음으로 나누고, 묶음마다 짧은 받아적기·speaker·question·relation을 붙입니다. 비율이나 개수는 계산하지 않습니다.",
+    isLabeled ? LABELED_UTTERANCE_RULES : UTTERANCE_RULES,
     draftBlock({ tone, length }),
     jsonBlock([
       isLabeled ? LABELED_ROLES_SCHEMA : ROLES_SCHEMA,
       POINTS_SCHEMA,
-      hasLines ? UTTERANCES_SCHEMA : UTTERANCES_AUDIO_SCHEMA,
+      UTTERANCES_SCHEMA,
       hasChecklist ? COVERAGE_SCHEMA : "",
       DRAFTS_SCHEMA
     ].filter(Boolean))
@@ -219,96 +206,34 @@ ${hasChecklist ? "4. 체크 항목마다 대화에서 다뤘는지 표시합니�
     memoSection(memo),
     checklistSection(checklistItems),
     isLabeled ? rolesSection(labeledRoles) : "",
-    transcriptSection(
-      numberedTranscript,
-      isAudio ? "보조 음성인식 대본 (줄 번호 포함 · 음성을 우선하고 용어 확인에 참고)" : "대화 대본 (줄 번호 포함)"
-    ),
-    isAudio ? "[첨부] 대화 음성 1개" : ""
+    transcriptSection(numberedTranscript, "대화 대본 (줄 번호 포함)")
   ]);
 
   return { system, user };
 }
 
-/** 긴 대화의 한 구간에서 포인트와 말 묶음만 뽑는다(초안은 쓰지 않음). */
-export function buildSegmentPrompt({
-  memo = "",
-  segmentIndex = 1,
-  previousRoleHint = "",
-  numberedTranscript = "",
-  source = "transcript"
-} = {}) {
-  const isAudio = source === "audio";
-  const hasLines = Boolean(String(numberedTranscript || "").trim());
-
+/**
+ * 녹음을 듣고 화자를 구분해 받아적게 한다. 결과는 transcript.js가 읽는 한 줄 형식
+ * "[mm:ss] 화자1: 발언"이라, 붙여넣은 화자 라벨 대본과 같은 경로로 돌아보기·초안을 만든다.
+ */
+export function buildAudioTranscriptPrompt({ memo = "" } = {}) {
   const system = joinBlocks([
-    ROLE_BLOCK,
+    "당신은 한국어 대화를 정확하게 받아적는 속기사입니다.",
     CONTEXT_BLOCK,
-    SOURCE_BLOCK,
     `[할 일]
-긴 동료평가 대화를 구간별로 나눠 정리하는 중입니다. 이번 자료는 그중 한 구간입니다.
-1. 이전 구간의 화자 단서와 어긋나지 않게 평가자와 피평가자를 구분합니다.
-2. 이 구간의 대화 포인트를 빠짐없이 뽑습니다. 나중에 여러 구간을 합쳐 초안을 쓰므로 인상적인 원문 표현(quote)을 놓치지 않습니다.
-3. 말 묶음을 표시합니다.
-4. 이 구간을 2–3문장으로 요약합니다. 초안은 쓰지 않습니다.`,
-    POINT_RULES,
-    hasLines
-      ? UTTERANCE_RULES
-      : "[말 단위 표시 규칙]\n- 음성을 화자나 주제가 바뀌는 곳에서 묶음으로 나누고, 묶음마다 짧은 받아적기·speaker·question·relation을 붙입니다.",
-    jsonBlock([
-      ROLES_SCHEMA,
-      POINTS_SCHEMA.replace('"conversationPoints"', '"points"'),
-      hasLines ? UTTERANCES_SCHEMA : UTTERANCES_AUDIO_SCHEMA,
-      `"segmentSummary": "이 구간 요약 2–3문장"`
-    ])
+첨부된 음성 대화를 처음부터 끝까지 빠짐없이 받아적고, 목소리로 화자를 구분합니다.`,
+    `[받아적기 규칙]
+- 한 줄에 한 사람의 발언 하나를 씁니다: "[mm:ss] 화자1: 발언" (한 시간이 넘으면 [h:mm:ss]).
+- 시각은 녹음 시작부터 그 발언이 시작된 시점입니다.
+- 화자 라벨은 "화자1", "화자2"처럼 처음 말한 순서대로 붙이고, 대화 내내 같은 사람에게 같은 라벨을 씁니다.
+- 들리는 대로 적습니다. 요약·생략·윤문하지 않고, 개발 용어는 흔히 쓰는 영문 표기(예: README, API)로 적습니다.
+- 알아듣기 어려운 부분은 (안 들림)으로 적습니다. 웃음·박수 같은 소리는 적지 않습니다.
+- 대본 말고 다른 말(설명, 머리말, 코드 블록 표시)은 붙이지 않습니다.`
   ]);
-
   const user = joinBlocks([
-    `[구간] 제${segmentIndex}구간`,
-    `[이전 구간 화자 단서]\n${previousRoleHint || "(첫 구간입니다.)"}`,
-    memoSection(memo),
-    transcriptSection(numberedTranscript, isAudio ? "이 구간의 보조 음성인식 대본 (줄 번호 포함)" : "구간 대본 (줄 번호 포함)"),
-    isAudio ? "[첨부] 이 구간의 음성 1개" : ""
+    `[메모 — 미션명·용어 확인에만 참고]\n${String(memo || "").trim() || "(없음)"}`,
+    "[첨부] 대화 음성 1개"
   ]);
-
-  return { system, user };
-}
-
-/** 구간 노트를 합쳐 최종 포인트·체크 항목·초안을 만든다. */
-export function buildSynthesizePrompt({
-  memo = "",
-  checklistItems = [],
-  tone = DEFAULT_TONE,
-  length = "medium",
-  notesArray = []
-} = {}) {
-  const hasChecklist = checklistItems.length > 0;
-  const compactNotes = notesArray.map((n) => ({
-    segmentIndex: n.segmentIndex,
-    inferredRoles: n.inferredRoles,
-    points: n.points,
-    segmentSummary: n.segmentSummary
-  }));
-
-  const system = joinBlocks([
-    ROLE_BLOCK,
-    CONTEXT_BLOCK,
-    SOURCE_BLOCK,
-    `[할 일]
-긴 대화를 구간별로 정리한 노트가 있습니다(음성은 이미 폐기됨).
-1. 구간마다 겹치는 포인트는 합치되 구체적인 장면과 원문 표현(quote)은 살립니다.
-2. 전체 대화의 화자 역할을 정리합니다.
-${hasChecklist ? "3. 체크 항목마다 대화에서 다뤘는지 표시합니다.\n4." : "3."} 두 피드백 초안을 씁니다.`,
-    POINT_RULES,
-    draftBlock({ tone, length }),
-    jsonBlock([ROLES_SCHEMA, POINTS_SCHEMA, hasChecklist ? COVERAGE_SCHEMA : "", DRAFTS_SCHEMA].filter(Boolean))
-  ]);
-
-  const user = joinBlocks([
-    memoSection(memo),
-    checklistSection(checklistItems),
-    `[구간별 노트 JSON]\n${JSON.stringify(compactNotes, null, 2)}`
-  ]);
-
   return { system, user };
 }
 

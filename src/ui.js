@@ -1,151 +1,74 @@
-import { DRAFT_CHAR_LIMIT, GATEWAY_MODEL_CATALOG } from "./constants.js";
+import { DRAFT_CHAR_LIMIT, GATEWAY_MODEL_CATALOG, GEMINI_FALLBACK_MODELS } from "./constants.js";
 import { formatSeconds } from "./metrics.js";
 import { escapeHtml, formatBytes, nowTimeStr } from "./utils.js";
 
+/** 화면의 id 달린 요소를 모두 { id: element }로 모은다. */
 export function collectElements() {
-  return {
-    connectionChip: document.getElementById("connectionChip"),
+  const el = {};
+  for (const node of document.querySelectorAll("[id]")) el[node.id] = node;
+  return el;
+}
 
-    proxyNoticeBanner: document.getElementById("proxyNoticeBanner"),
-    btnCopyNodeCmd: document.getElementById("btnCopyNodeCmd"),
-    btnCopyPythonCmd: document.getElementById("btnCopyPythonCmd"),
-    btnRecheckProxy: document.getElementById("btnRecheckProxy"),
+/** 지금 화면(home | recording | review | result)만 보이게 한다. */
+export function showScreen(screen) {
+  for (const node of document.querySelectorAll("[data-screen]")) {
+    node.classList.toggle("hidden", node.dataset.screen !== screen);
+  }
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
 
-    recoveryBanner: document.getElementById("recoveryBanner"),
-    recoveryDesc: document.getElementById("recoveryDesc"),
-    btnRecoverProcess: document.getElementById("btnRecoverProcess"),
-    btnRecoverRestoreOnly: document.getElementById("btnRecoverRestoreOnly"),
-    btnRecoverDiscard: document.getElementById("btnRecoverDiscard"),
-    globalError: document.getElementById("globalError"),
+const PROVIDER_CHIP = {
+  gemini: { text: "Gemini 연결됨", cls: "conn-chip ok" },
+  openai: { text: "게이트웨이 · 대본으로 초안", cls: "conn-chip ok" },
+  none: { text: "키 없음 · 연결 설정", cls: "conn-chip" }
+};
 
-    setupDetails: document.getElementById("setupDetails"),
-    setupSummaryBadge: document.getElementById("setupSummaryBadge"),
-    gatewayBaseUrlInput: document.getElementById("gatewayBaseUrlInput"),
-    apiKeyInput: document.getElementById("apiKeyInput"),
-    btnToggleKey: document.getElementById("btnToggleKey"),
-    rememberKeyCheckbox: document.getElementById("rememberKeyCheckbox"),
-    btnClearKey: document.getElementById("btnClearKey"),
-    btnQrKeyStart: document.getElementById("btnQrKeyStart"),
-    btnQrKeyCancel: document.getElementById("btnQrKeyCancel"),
-    btnQrKeyEnd: document.getElementById("btnQrKeyEnd"),
-    qrKeyScanner: document.getElementById("qrKeyScanner"),
-    qrKeyVideo: document.getElementById("qrKeyVideo"),
-    qrKeyPhoneUrl: document.getElementById("qrKeyPhoneUrl"),
-    qrKeyPhoneQr: document.getElementById("qrKeyPhoneQr"),
-    qrKeyActive: document.getElementById("qrKeyActive"),
-    qrKeyRemain: document.getElementById("qrKeyRemain"),
-    qrKeyStatus: document.getElementById("qrKeyStatus"),
-    btnDiagnoseGateway: document.getElementById("btnDiagnoseGateway"),
-    diagnosticsResultBox: document.getElementById("diagnosticsResultBox"),
-    btnSyncModels: document.getElementById("btnSyncModels"),
-    modelSelect: document.getElementById("modelSelect"),
-    customModelInput: document.getElementById("customModelInput"),
-    modelSyncStatus: document.getElementById("modelSyncStatus"),
-    uploadModeSelect: document.getElementById("uploadModeSelect"),
-    missionMemoInput: document.getElementById("missionMemoInput"),
-    checklistInput: document.getElementById("checklistInput"),
+/** 머리글의 연결 칩. provider: gemini | openai | none, problem: 문제 설명(있으면 경고색) */
+export function renderConnectionChip(el, { provider, problem = "" }) {
+  const chip = PROVIDER_CHIP[provider] || PROVIDER_CHIP.none;
+  el.connectionChip.textContent = problem || chip.text;
+  el.connectionChip.className = problem ? "conn-chip warn" : chip.cls;
+}
 
-    timerDisplay: document.getElementById("timerDisplay"),
-    recStatusBadge: document.getElementById("recStatusBadge"),
-    textModeBatchMetric: document.getElementById("textModeBatchMetric"),
-    bufferMetricItem: document.getElementById("bufferMetricItem"),
-    currentBufferSize: document.getElementById("currentBufferSize"),
-    rotateCountdownMetricItem: document.getElementById("rotateCountdownMetricItem"),
-    nextRotateCountdown: document.getElementById("nextRotateCountdown"),
-    completedSegmentMetricItem: document.getElementById("completedSegmentMetricItem"),
-    completedSegmentCount: document.getElementById("completedSegmentCount"),
-    waveformCanvas: document.getElementById("waveformCanvas"),
+/** 진행 중 표시. text가 비면 숨긴다. */
+export function renderBusy(el, text, { cancellable = false } = {}) {
+  el.busyBox.classList.toggle("hidden", !text);
+  el.busyText.textContent = text || "";
+  el.btnCancelBusy.classList.toggle("hidden", !cancellable);
+}
 
-    btnStartRec: document.getElementById("btnStartRec"),
-    btnPauseRec: document.getElementById("btnPauseRec"),
-    btnRotateChunk: document.getElementById("btnRotateChunk"),
-    btnStopAndGenerate: document.getElementById("btnStopAndGenerate"),
-    btnStopOnly: document.getElementById("btnStopOnly"),
-    btnImportFile: document.getElementById("btnImportFile"),
-    audioFileInput: document.getElementById("audioFileInput"),
-    chunkStatusBox: document.getElementById("chunkStatusBox"),
-    chunkPills: document.getElementById("chunkPills"),
-
-    transcriptDetails: document.getElementById("transcriptDetails"),
-    speechStatusBadge: document.getElementById("speechStatusBadge"),
-    speechInterimLine: document.getElementById("speechInterimLine"),
-    liveTranscriptTextarea: document.getElementById("liveTranscriptTextarea"),
-    btnGenerateFromTranscript: document.getElementById("btnGenerateFromTranscript"),
-    btnCopyWebLlmPrompt: document.getElementById("btnCopyWebLlmPrompt"),
-
-    btnPurgeAll: document.getElementById("btnPurgeAll"),
-    statRamBytes: document.getElementById("statRamBytes"),
-    statIdbBytes: document.getElementById("statIdbBytes"),
-    statGatewayAudio: document.getElementById("statGatewayAudio"),
-    statUsedModel: document.getElementById("statUsedModel"),
-    auditLogCount: document.getElementById("auditLogCount"),
-    auditLog: document.getElementById("auditLog"),
-
-    resultsSection: document.getElementById("resultsSection"),
-    btnSwapRoles: document.getElementById("btnSwapRoles"),
-    roleSpeakerA: document.getElementById("roleSpeakerA"),
-    roleSpeakerB: document.getElementById("roleSpeakerB"),
-    toneSelect: document.getElementById("toneSelect"),
-    lengthSelect: document.getElementById("lengthSelect"),
-    btnRegenerateDrafts: document.getElementById("btnRegenerateDrafts"),
-    pointsList: document.getElementById("pointsList"),
-    customPointSpeaker: document.getElementById("customPointSpeaker"),
-    customPointKind: document.getElementById("customPointKind"),
-    customPointInput: document.getElementById("customPointInput"),
-    btnAddCustomPoint: document.getElementById("btnAddCustomPoint"),
-
-    reviewerDraftTextarea: document.getElementById("reviewerDraftTextarea"),
-    revieweeDraftTextarea: document.getElementById("revieweeDraftTextarea"),
-    btnCopyReviewer: document.getElementById("btnCopyReviewer"),
-    btnCopyReviewee: document.getElementById("btnCopyReviewee"),
-    reviewerCharCount: document.getElementById("reviewerCharCount"),
-    revieweeCharCount: document.getElementById("revieweeCharCount"),
-
-    reflectionCard: document.getElementById("reflectionCard"),
-    reflectionBody: document.getElementById("reflectionBody"),
-    reflectionBadge: document.getElementById("reflectionBadge"),
-    reflectionNote: document.getElementById("reflectionNote"),
-
-    keptAudioBanner: document.getElementById("keptAudioBanner"),
-    keptAudioBannerDesc: document.getElementById("keptAudioBannerDesc"),
-    keptAudioBannerList: document.getElementById("keptAudioBannerList"),
-    btnKeptBannerClose: document.getElementById("btnKeptBannerClose"),
-    keptAudioBox: document.getElementById("keptAudioBox"),
-    keptAudioList: document.getElementById("keptAudioList"),
-
-    labeledCard: document.getElementById("labeledCard"),
-    labeledBasisBadge: document.getElementById("labeledBasisBadge"),
-    labeledSummary: document.getElementById("labeledSummary"),
-    labeledRoleList: document.getElementById("labeledRoleList"),
-    btnLabeledSwap: document.getElementById("btnLabeledSwap"),
-    labeledTimeIssues: document.getElementById("labeledTimeIssues"),
-    labeledReport: document.getElementById("labeledReport")
-  };
+function recordingLabel(rec) {
+  const started = new Date(rec.startedAt || Date.now());
+  const when = `${started.toLocaleDateString("ko-KR")} ${started.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}`;
+  const dur = rec.durationSec > 0 ? ` · 약 ${formatSeconds(rec.durationSec)}` : "";
+  return `${when} 녹음${dur} · ${formatBytes(rec.size)}`;
 }
 
 /**
  * 보관 중인 녹음 목록을 그린다. recordings: summarizeKeptChunks 결과
- * handlers: { onDownload(rec), onDelete(rec), fileNameOf(rec) }
+ * handlers: { onDownload(rec), onDelete(rec), onTranscribe(rec)?, fileNameOf(rec) }
+ * onTranscribe가 있으면 'Gemini로 받아적기' 버튼을 붙인다.
  */
 export function renderKeptRecordings(container, recordings = [], handlers = {}) {
   if (!container) return;
   container.innerHTML = "";
+  const button = (cls, text, onClick) => {
+    const b = makeEl("button", cls, text);
+    b.type = "button";
+    b.addEventListener("click", onClick);
+    return b;
+  };
   for (const rec of recordings) {
     const row = makeEl("div", "kept-audio-row");
-    const started = new Date(rec.startedAt || Date.now());
-    const when = `${started.toLocaleDateString("ko-KR")} ${started.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}`;
-    const dur = rec.durationSec > 0 ? ` · 약 ${formatSeconds(rec.durationSec)}` : "";
-    row.appendChild(makeEl("span", "kept-audio-meta", `${when} 녹음${dur} · ${formatBytes(rec.size)}`));
+    row.appendChild(makeEl("span", "kept-audio-meta", recordingLabel(rec)));
+    if (handlers.onTranscribe) {
+      row.appendChild(button("btn-secondary btn-sm", "이 녹음 받아적기", () => handlers.onTranscribe(rec)));
+    }
     const ext = (handlers.fileNameOf ? handlers.fileNameOf(rec) : "").split(".").pop() || "webm";
-    const btnDown = makeEl("button", "btn-primary btn-sm", `음성 내려받기(.${ext})`);
-    btnDown.type = "button";
-    btnDown.title = handlers.fileNameOf ? handlers.fileNameOf(rec) : "";
-    btnDown.addEventListener("click", () => handlers.onDownload?.(rec));
-    const btnDel = makeEl("button", "btn-danger-outline btn-sm", "삭제");
-    btnDel.type = "button";
-    btnDel.addEventListener("click", () => handlers.onDelete?.(rec));
-    row.appendChild(btnDown);
-    row.appendChild(btnDel);
+    const down = button("btn-secondary btn-sm", `내려받기(.${ext})`, () => handlers.onDownload?.(rec));
+    down.title = handlers.fileNameOf ? handlers.fileNameOf(rec) : "";
+    row.appendChild(down);
+    row.appendChild(button("btn-danger-outline btn-sm", "삭제", () => handlers.onDelete?.(rec)));
     container.appendChild(row);
   }
 }
@@ -153,7 +76,7 @@ export function renderKeptRecordings(container, recordings = [], handlers = {}) 
 const FORMAT_NAMES = {
   A: "구간 시각 · 화자 · 발언 세 줄 묶음",
   B: "[시각] 역할명: 발언 목록",
-  C: "화자: 발언 한 줄 형식"
+  C: "화자: 발언 한 줄"
 };
 const ROLE_CLASS = { 평가자: "sp-reviewer", 피평가자: "sp-reviewee", "그 외": "sp-unknown" };
 
@@ -292,74 +215,6 @@ export function showError(el, msg) {
   el.globalError.classList.add("visible");
 }
 
-export function updateStorageIndicators(el, { currentRamBytes, idbCachedBytes }) {
-  el.currentBufferSize.textContent = `${(currentRamBytes / (1024 * 1024)).toFixed(2)} MB`;
-
-  if (currentRamBytes === 0) {
-    el.statRamBytes.textContent = "0 B";
-    el.statRamBytes.className = "footer-stat-val safe";
-  } else {
-    el.statRamBytes.textContent = formatBytes(currentRamBytes);
-    el.statRamBytes.className = "footer-stat-val warn";
-  }
-
-  if (idbCachedBytes === 0) {
-    el.statIdbBytes.textContent = "0 B";
-    el.statIdbBytes.className = "footer-stat-val safe";
-  } else {
-    el.statIdbBytes.textContent = formatBytes(idbCachedBytes);
-    el.statIdbBytes.className = "footer-stat-val warn";
-  }
-}
-
-export function updateConnectionIndicators(
-  el,
-  { localProxyAvailable, localProxyRuntime, directMode = false, gatewayAudioSupport, keyProtocolScope, uploadMode = "speech_text_only" }
-) {
-  let summaryText = "프록시 연결됨 · 테스트 권장";
-  let chipClass = "conn-chip";
-  // directMode: 프록시 없는 HTTPS 페이지에서 API를 직접 부르는 경우. 프록시 미연결을 문제로 보지 않는다.
-  const canReachApi = localProxyAvailable || directMode;
-
-  if (!canReachApi) {
-    summaryText = "프록시 미연결 (CORS 차단 가능)";
-    chipClass = "conn-chip warn";
-  } else if (keyProtocolScope === "wrong_protocol") {
-    summaryText = "OpenAI 호환 키 필요";
-    chipClass = "conn-chip danger";
-  } else if (uploadMode === "speech_text_only" && keyProtocolScope === "openai_ok") {
-    summaryText = "연결됨 · 실시간 받아적기 준비 완료";
-    chipClass = "conn-chip ok";
-  } else if (gatewayAudioSupport === "supported") {
-    summaryText = "연결됨 · 음성 직접 분석 가능";
-    chipClass = "conn-chip ok";
-  } else if (gatewayAudioSupport === "unsupported") {
-    summaryText = "연결됨 · Chrome 실시간 받아적기";
-    chipClass = "conn-chip warn";
-  } else {
-    summaryText = directMode && !localProxyAvailable
-      ? "직접 호출 모드 · 테스트 권장"
-      : `프록시 연결됨 (${localProxyRuntime || "local"}) · 테스트 권장`;
-  }
-
-  el.statGatewayAudio.textContent = summaryText;
-  el.statGatewayAudio.className =
-    (uploadMode === "speech_text_only" && keyProtocolScope === "openai_ok") || gatewayAudioSupport === "supported"
-      ? "footer-stat-val safe"
-      : !canReachApi || keyProtocolScope === "wrong_protocol"
-        ? "footer-stat-val danger"
-        : "footer-stat-val";
-
-  if (el.connectionChip) {
-    el.connectionChip.textContent = summaryText;
-    el.connectionChip.className = chipClass;
-  }
-  if (el.setupSummaryBadge) {
-    el.setupSummaryBadge.textContent = summaryText;
-    el.setupSummaryBadge.className = chipClass;
-  }
-}
-
 export function renderDiagnosticsBox(el, payload) {
   const box = el.diagnosticsResultBox;
   if (!box) return;
@@ -373,7 +228,7 @@ export function renderDiagnosticsBox(el, payload) {
   const {
     variant = "loading",
     stepIndex = 0,
-    stepLabels = ["1. 로컬 프록시", "2. 키·모델 확인", "3. 텍스트 생성 점검"],
+    stepLabels = [],
     title = "",
     detail = "",
     hint = "",
@@ -403,10 +258,9 @@ export function renderDiagnosticsBox(el, payload) {
   const badge = document.createElement("span");
   badge.className = "diag-badge";
   badge.textContent =
-    variant === "loading" ? "진단 중"
+    variant === "loading" ? "확인 중"
       : variant === "success" ? "정상"
-        : variant === "warn" ? "대체 경로"
-          : "확인 필요";
+        : "확인 필요";
 
   const titleEl = document.createElement("strong");
   titleEl.className = "diag-title";
@@ -456,6 +310,13 @@ export function updateStatusBadge(el, mode, text) {
   }
 }
 
+/** 녹음 중 화면의 보조 받아적기에 확정된 줄을 덧붙인다(최근 몇 줄만 보여 준다). */
+export function appendLiveLine(el, text) {
+  const line = makeEl("div", "live-line", text);
+  el.liveTranscript.appendChild(line);
+  while (el.liveTranscript.children.length > 6) el.liveTranscript.firstChild.remove();
+}
+
 export function setSpeechBadge(el, mode, text) {
   el.speechStatusBadge.className = `speech-badge ${mode}`;
   el.speechStatusBadge.textContent = text;
@@ -472,19 +333,21 @@ export function updateCharCount(textarea, counterEl) {
   counterEl.classList.toggle("char-over", over);
 }
 
-export function renderModelSelectOptions(el, syncedModels = []) {
+/** provider가 "gemini"면 Gemini 모델 목록, 아니면 게이트웨이 카탈로그를 기본으로 보여 준다. */
+export function renderModelSelectOptions(el, syncedModels = [], provider = "openai") {
   const prevVal = el.modelSelect.value;
   el.modelSelect.innerHTML = "";
 
   const autoOpt = document.createElement("option");
   autoOpt.value = "auto";
-  autoOpt.textContent = "자동 (0.5x 가성비 상위 모델 우선 · gemini-3-flash 등)";
+  autoOpt.textContent = "자동 (가볍고 빠른 모델 우선)";
   el.modelSelect.appendChild(autoOpt);
 
-  const catalogMap = new Map(GATEWAY_MODEL_CATALOG.map((m) => [m.id, m]));
+  const catalog = provider === "gemini" ? GEMINI_FALLBACK_MODELS.map((id) => ({ id, label: id })) : GATEWAY_MODEL_CATALOG;
+  const catalogMap = new Map(catalog.map((m) => [m.id, m]));
   const listIds = syncedModels.length > 0
-    ? Array.from(new Set([...GATEWAY_MODEL_CATALOG.map((m) => m.id).filter((id) => syncedModels.includes(id)), ...syncedModels]))
-    : GATEWAY_MODEL_CATALOG.map((m) => m.id);
+    ? Array.from(new Set([...catalog.map((m) => m.id).filter((id) => syncedModels.includes(id)), ...syncedModels]))
+    : catalog.map((m) => m.id);
 
   listIds.forEach((id) => {
     const info = catalogMap.get(id);
@@ -501,28 +364,6 @@ export function renderModelSelectOptions(el, syncedModels = []) {
 
   const exists = Array.from(el.modelSelect.options).some((o) => o.value === prevVal);
   el.modelSelect.value = exists ? prevVal : "auto";
-}
-
-export function renderChunkPills(el, segmentStatuses = []) {
-  if (segmentStatuses.length === 0) {
-    el.chunkStatusBox.classList.remove("visible");
-    el.chunkPills.innerHTML = "";
-    return;
-  }
-  el.chunkStatusBox.classList.add("visible");
-  el.chunkPills.innerHTML = "";
-  for (const s of segmentStatuses) {
-    const span = document.createElement("span");
-    span.className = `chunk-pill ${s.status}`;
-    if (s.status === "processing") {
-      span.textContent = `구간 #${s.index}: 요약 & 음성 폐기 중...`;
-    } else if (s.status === "done") {
-      span.textContent = `구간 #${s.index}: 포인트 ${s.summaryCount}개 · 음성 폐기됨`;
-    } else {
-      span.textContent = `구간 #${s.index}: 처리 오류 (복구 버퍼 유지)`;
-    }
-    el.chunkPills.appendChild(span);
-  }
 }
 
 export function renderPointsList(el, finalResult) {
@@ -779,12 +620,7 @@ export function renderReflection(el, reflection) {
 }
 
 export function renderResults(el, finalResult) {
-  if (!finalResult) {
-    el.resultsSection.classList.remove("visible");
-    return;
-  }
-  el.resultsSection.classList.add("visible");
-
+  if (!finalResult) return;
   el.roleSpeakerA.textContent = finalResult.inferredRoles.speakerA || "-";
   el.roleSpeakerB.textContent = finalResult.inferredRoles.speakerB || "-";
 
@@ -795,24 +631,6 @@ export function renderResults(el, finalResult) {
   el.revieweeDraftTextarea.value = finalResult.revieweeToReviewerDraft || "";
   updateCharCount(el.reviewerDraftTextarea, el.reviewerCharCount);
   updateCharCount(el.revieweeDraftTextarea, el.revieweeCharCount);
-
-  el.resultsSection.scrollIntoView({ behavior: "smooth", block: "start" });
-}
-
-export function updateRecordingButtons(el, { recordingState, isBusy }) {
-  el.btnStartRec.disabled = isBusy || recordingState !== "idle";
-  el.btnPauseRec.disabled = isBusy || (recordingState !== "recording" && recordingState !== "paused");
-  el.btnRotateChunk.disabled = isBusy || (recordingState !== "recording" && recordingState !== "paused");
-  el.btnStopAndGenerate.disabled = isBusy || (recordingState !== "recording" && recordingState !== "paused");
-  if (el.btnStopOnly) {
-    el.btnStopOnly.disabled = isBusy || (recordingState !== "recording" && recordingState !== "paused");
-  }
-  el.btnImportFile.disabled = isBusy || recordingState !== "idle";
-  el.btnGenerateFromTranscript.disabled = isBusy || recordingState !== "idle";
-
-  if (recordingState === "idle") {
-    el.btnPauseRec.textContent = "❚❚ 일시정지";
-  }
 }
 
 export async function copyTextToClipboard(text, btn, originalLabel) {

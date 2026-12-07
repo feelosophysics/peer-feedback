@@ -3,10 +3,10 @@ import {
   DB_VERSION,
   GATEWAY_BASE_URL_STORAGE,
   GATEWAY_KEY_STORAGE,
-  STORE_CHUNKS,
+  LEGACY_STORES,
   STORE_KEPT_AUDIO,
-  STORE_NOTES,
-  TRANSCRIPT_BACKUP_STORAGE
+  TRANSCRIPT_BACKUP_STORAGE,
+  WEB_SPEECH_PREF_STORAGE
 } from "./constants.js";
 import { extractGatewayUrlParam, normalizeGatewayBaseUrl } from "./utils.js";
 
@@ -22,12 +22,9 @@ export function openDb() {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = (event) => {
       const db = event.target.result;
-      if (!db.objectStoreNames.contains(STORE_CHUNKS)) {
-        const chunkStore = db.createObjectStore(STORE_CHUNKS, { keyPath: "id" });
-        chunkStore.createIndex("segmentIndex", "segmentIndex", { unique: false });
-      }
-      if (!db.objectStoreNames.contains(STORE_NOTES)) {
-        db.createObjectStore(STORE_NOTES, { keyPath: "segmentIndex" });
+      // 예전 구간 분할 방식의 임시 저장소는 지운다.
+      for (const name of LEGACY_STORES) {
+        if (db.objectStoreNames.contains(name)) db.deleteObjectStore(name);
       }
       if (!db.objectStoreNames.contains(STORE_KEPT_AUDIO)) {
         db.createObjectStore(STORE_KEPT_AUDIO, { keyPath: "id" });
@@ -36,63 +33,6 @@ export function openDb() {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
-}
-
-export async function saveActiveChunkToIdb(db, { sessionId, segmentIndex, chunkSeq, mime, blob }) {
-  if (!db) return;
-  const tx = db.transaction(STORE_CHUNKS, "readwrite");
-  const store = tx.objectStore(STORE_CHUNKS);
-  await idbRequest(store.put({
-    id: `${sessionId}_seg${segmentIndex}_seq${chunkSeq}`,
-    sessionId,
-    segmentIndex,
-    chunkSeq,
-    mime,
-    blob,
-    size: blob.size,
-    createdAt: Date.now()
-  }));
-}
-
-export async function replaceSegmentChunksWithFullBlobInIdb(db, sessionId, segmentIndex, mime, fullBlob) {
-  if (!db) return;
-  const tx = db.transaction(STORE_CHUNKS, "readwrite");
-  const store = tx.objectStore(STORE_CHUNKS);
-  const all = await idbRequest(store.getAll());
-  for (const item of all) {
-    if (item.segmentIndex === segmentIndex) {
-      await idbRequest(store.delete(item.id));
-    }
-  }
-  await idbRequest(store.put({
-    id: `${sessionId}_seg${segmentIndex}_complete`,
-    sessionId,
-    segmentIndex,
-    chunkSeq: 0,
-    mime,
-    blob: fullBlob,
-    size: fullBlob.size,
-    isCompleteSegment: true,
-    createdAt: Date.now()
-  }));
-}
-
-export async function deleteSegmentChunksFromIdb(db, segmentIndex) {
-  if (!db) return;
-  const tx = db.transaction(STORE_CHUNKS, "readwrite");
-  const store = tx.objectStore(STORE_CHUNKS);
-  const all = await idbRequest(store.getAll());
-  for (const item of all) {
-    if (item.segmentIndex === segmentIndex) {
-      await idbRequest(store.delete(item.id));
-    }
-  }
-}
-
-export async function saveExtractedNoteToIdb(db, noteObj) {
-  if (!db) return;
-  const tx = db.transaction(STORE_NOTES, "readwrite");
-  await idbRequest(tx.objectStore(STORE_NOTES).put(noteObj));
 }
 
 export async function getAllIdbRecords(db, storeName) {
@@ -175,11 +115,6 @@ export function recordingFileName(startedAt, mime) {
   const p = (n) => String(n).padStart(2, "0");
   const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}`;
   return `peer-feedback_${stamp}.${recordingExtension(mime)}`;
-}
-
-export async function calcIdbChunkBytes(db) {
-  const chunks = await getAllIdbRecords(db, STORE_CHUNKS);
-  return chunks.reduce((acc, c) => acc + (c.size || (c.blob ? c.blob.size : 0)), 0);
 }
 
 export function saveStoredGatewayBaseUrl({ baseUrl, remember }) {
@@ -309,5 +244,22 @@ export function loadTranscriptBackup() {
     };
   } catch {
     return null;
+  }
+}
+
+/** 녹음 중 Chrome 받아적기를 함께 켤지. 기본은 켬. */
+export function loadWebSpeechPref() {
+  try {
+    return localStorage.getItem(WEB_SPEECH_PREF_STORAGE) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+export function saveWebSpeechPref(enabled) {
+  try {
+    localStorage.setItem(WEB_SPEECH_PREF_STORAGE, enabled ? "on" : "off");
+  } catch {
+    // 저장소를 못 쓰면 이번 탭에서만 적용
   }
 }

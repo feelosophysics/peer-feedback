@@ -1,4 +1,4 @@
-import { GATEWAY_MODEL_CATALOG } from "./constants.js";
+import { GATEWAY_MODEL_CATALOG, GEMINI_HOST } from "./constants.js";
 
 export function generateId(prefix = "id") {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -57,6 +57,15 @@ export function normalizeGatewayBaseUrl(raw) {
   return val;
 }
 
+/** 주소가 Gemini 공식 API(generativelanguage.googleapis.com)면 true. 이때는 Gemini 고유 API로 부른다. */
+export function isGeminiBaseUrl(baseUrl) {
+  try {
+    return new URL(normalizeGatewayBaseUrl(baseUrl)).hostname.toLowerCase() === GEMINI_HOST;
+  } catch {
+    return false;
+  }
+}
+
 export function extractGatewayUrlParam(hashStr = "", searchStr = "") {
   for (const rawSource of [hashStr, searchStr]) {
     if (!rawSource) continue;
@@ -91,12 +100,6 @@ export function isGatewayChatModelAllowed(id) {
   return true;
 }
 
-export function isGatewayAudioCapableModel(id) {
-  const found = GATEWAY_MODEL_CATALOG.find((m) => m.id === id);
-  if (found) return Boolean(found.audioCapable);
-  return /^gemini-/i.test(String(id || ""));
-}
-
 export function sortAllowedGatewayModels(rawIds) {
   const cleaned = (Array.isArray(rawIds) ? rawIds : [])
     .map((id) => String(id || "").replace(/^models\//, "").trim())
@@ -122,13 +125,6 @@ export function normalizeAudioMimeType(mime) {
   if (base === "audio/x-m4a" || base === "audio/m4a") return "audio/mp4";
   if (base === "audio/x-wav") return "audio/wav";
   return base;
-}
-
-export function mimeToAudioFormat(cleanMime) {
-  const sub = String(cleanMime || "audio/wav").split("/")[1] || "wav";
-  if (sub === "mpeg") return "mp3";
-  if (sub === "x-wav") return "wav";
-  return sub;
 }
 
 export function isNetworkOrCorsError(err) {

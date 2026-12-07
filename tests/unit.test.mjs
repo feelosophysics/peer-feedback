@@ -7,11 +7,9 @@ import {
   formatBytes,
   formatDuration,
   formatMMSS,
-  isGatewayAudioCapableModel,
   isGatewayChatModelAllowed,
   isNetworkOrCorsError,
   isOpenAiProtocolDisallowedError,
-  mimeToAudioFormat,
   normalizeAudioMimeType,
   normalizeGatewayBaseUrl,
   parseGeminiVersion,
@@ -19,12 +17,9 @@ import {
   sanitizeDraftText,
   sortAllowedGatewayModels
 } from "../src/utils.js";
-import { createSilentWavBlob, encodeMonoPcmToWavBuffer } from "../src/audio.js";
 import {
   buildFullAnalysisPrompt,
   buildRefinePrompt,
-  buildSegmentPrompt,
-  buildSynthesizePrompt,
   buildWebLlmPrompt,
   getLengthInstruction,
   getToneInstruction,
@@ -38,12 +33,10 @@ import {
   callLLMWithFallback,
   formatCorsOrNetworkMessage,
   isJsonModeUnsupportedCached,
-  judgeAudioProbe,
   resetGatewayFeatureCache,
   resolveGatewayPath,
-  runGatewayDiagnostics,
-  sendAudioOrTranscriptAndDispose
-} from "../src/api.js";
+  runGatewayDiagnostics
+} from "../src/provider-openai.js";
 import {
   QR_KEY_SESSION_STORAGE,
   buildKeyQrPayload,
@@ -104,9 +97,6 @@ test("model filtering excludes legacy <= 2.5 and non-chat models", () => {
   assert.equal(isGatewayChatModelAllowed("gpt-4o"), false);
   assert.equal(isGatewayChatModelAllowed("whisper-1"), false);
   assert.equal(isGatewayChatModelAllowed("gpt-image-1"), false);
-
-  assert.equal(isGatewayAudioCapableModel("gemini-3-flash"), true);
-  assert.equal(isGatewayAudioCapableModel("claude-sonnet-4"), false);
 });
 
 test("sortAllowedGatewayModels filters, deduplicates, and preserves catalog order", () => {
@@ -142,37 +132,8 @@ test("error helpers and formatters behave consistently", () => {
   assert.equal(formatBytes(1536), "1.5 KB");
   assert.equal(formatDuration(3661), "01:01:01");
   assert.equal(formatMMSS(125), "02:05");
-  assert.equal(mimeToAudioFormat("audio/mpeg"), "mp3");
   assert.equal(normalizeAudioMimeType("audio/x-m4a; codecs=aac"), "audio/mp4");
   assert.equal(escapeHtml('<script>"x"</script>'), "&lt;script&gt;&quot;x&quot;&lt;/script&gt;");
-});
-
-test("encodeMonoPcmToWavBuffer writes valid 16kHz mono 16-bit RIFF/WAVE PCM", () => {
-  const samples = new Float32Array([0, 0.5, -0.5, 2.0, -2.0]);
-  const buf = encodeMonoPcmToWavBuffer(samples, 16000);
-  const view = new DataView(buf);
-
-  assert.equal(buf.byteLength, 44 + samples.length * 2);
-  const ascii = (start, len) => String.fromCharCode(...new Uint8Array(buf, start, len));
-  assert.equal(ascii(0, 4), "RIFF");
-  assert.equal(view.getUint32(4, true), 36 + samples.length * 2);
-  assert.equal(ascii(8, 4), "WAVE");
-  assert.equal(ascii(12, 4), "fmt ");
-  assert.equal(view.getUint16(20, true), 1); // PCM
-  assert.equal(view.getUint16(22, true), 1); // Mono
-  assert.equal(view.getUint32(24, true), 16000);
-  assert.equal(view.getUint32(28, true), 32000);
-  assert.equal(view.getUint16(34, true), 16);
-  assert.equal(ascii(36, 4), "data");
-  assert.equal(view.getUint32(40, true), samples.length * 2);
-
-  assert.equal(view.getInt16(44, true), 0);
-  assert.equal(view.getInt16(50, true), 0x7fff);
-  assert.equal(view.getInt16(52, true), -0x8000);
-
-  const silentBlob = createSilentWavBlob(0.4, 16000);
-  assert.equal(silentBlob.type, "audio/wav");
-  assert.equal(silentBlob.size, 44 + 6400 * 2);
 });
 
 test("tone and length instructions match the new options", () => {
@@ -192,14 +153,12 @@ test("every prompt builder splits role/rules (system) from conversation material
     checklistItems: ["예외 처리", "README"],
     numberedTranscript: transcript
   });
-  const synth = buildSynthesizePrompt({ memo: "감성 분석 미션", notesArray: [{ segmentIndex: 1, points: [], utterances: [{ from: 1 }] }] });
-  const seg = buildSegmentPrompt({ segmentIndex: 2, previousRoleHint: "A: 평가자", numberedTranscript: transcript });
   const refine = buildRefinePrompt({
     activePoints: [{ speaker: "평가자", topic: "함수 분리", kind: "설명", quote: "테스트하기 쉬우려고요", summary: "분리 이유" }],
     inferredRoles: { speakerA: "평가자", speakerB: "피평가자" }
   });
 
-  for (const p of [full, synth, seg, refine]) {
+  for (const p of [full, refine]) {
     assert.equal(typeof p.system, "string");
     assert.equal(typeof p.user, "string");
     // 공통 상황 블록은 system에만
@@ -216,21 +175,16 @@ test("every prompt builder splits role/rules (system) from conversation material
   assert.match(full.user, /- 예외 처리/);
   assert.doesNotMatch(full.system, /감성 분석 미션/);
   assert.doesNotMatch(full.system, /테스트하기 쉬우려고요/);
-  assert.match(seg.user, /제2구간/);
-  assert.match(seg.user, /A: 평가자/);
   assert.match(refine.user, /함수 분리/);
 
   // 초안 규칙: 형식적 필수 칸 없음, 가이드라인 중심 아님, 마크다운 금지
-  for (const p of [full, synth, refine]) {
+  for (const p of [full, refine]) {
     assert.match(p.system, /반드시 채워야 하는 칸은 없습니다/);
     assert.match(p.system, /가이드라인·미션·평가 항목 중심으로 쓰지 않습니다/);
     assert.match(p.system, /\*\*, #/);
     assert.match(p.system, /reviewerToRevieweeDraft/);
     assert.match(p.system, /revieweeToReviewerDraft/);
   }
-  // 구간 분석은 초안을 쓰지 않고 말 묶음만 표시
-  assert.doesNotMatch(seg.system, /reviewerToRevieweeDraft/);
-  assert.match(seg.system, /"utterances"/);
 
   // 새 포인트 구조와 체크 항목
   assert.match(full.system, /"topic"/);
@@ -239,13 +193,6 @@ test("every prompt builder splits role/rules (system) from conversation material
   assert.match(full.system, /"checklistCoverage"/);
   assert.doesNotMatch(buildFullAnalysisPrompt({ numberedTranscript: transcript }).system, /checklistCoverage/);
 
-  // 합성 단계에는 말 묶음(utterances)을 보내지 않는다
-  assert.doesNotMatch(synth.user, /"utterances"/);
-
-  // 음성 경로: 보조 대본이 없으면 받아적기 텍스트로 묶음을 표시
-  const audioOnly = buildFullAnalysisPrompt({ source: "audio" });
-  assert.match(audioOnly.user, /\[첨부\] 대화 음성/);
-  assert.match(audioOnly.system, /"text"/);
 });
 
 test("parseChecklistItems keeps one item per line and strips list markers", () => {
@@ -259,7 +206,7 @@ test("sanitizeDraftText strips markdown the feedback box cannot render", () => {
   assert.equal(sanitizeDraftText("`코드`는 유지"), "`코드`는 유지");
 });
 
-test("buildChatMessages sends rules as system and material (+audio) as user", () => {
+test("buildChatMessages sends rules as system and material as user", () => {
   assert.deepEqual(buildChatMessages("plain"), [{ role: "user", content: "plain" }]);
 
   const split = buildChatMessages({ system: "규칙", user: "자료" });
@@ -267,12 +214,6 @@ test("buildChatMessages sends rules as system and material (+audio) as user", ()
     { role: "system", content: "규칙" },
     { role: "user", content: "자료" }
   ]);
-
-  const withAudio = buildChatMessages({ system: "규칙", user: "자료" }, { base64: "AAA=", cleanMime: "audio/wav" });
-  assert.equal(withAudio[0].role, "system");
-  assert.equal(withAudio[1].role, "user");
-  assert.deepEqual(withAudio[1].content[0], { type: "text", text: "자료" });
-  assert.deepEqual(withAudio[1].content[1], { type: "input_audio", input_audio: { data: "AAA=", format: "wav" } });
 });
 
 test("API request builder and model candidate selection behave cleanly", () => {
@@ -293,18 +234,11 @@ test("API request builder and model candidate selection behave cleanly", () => {
   assert.equal(direct.url, "https://api.example.com/v1/chat/completions");
   assert.equal(direct.headers["X-Proxy-Target-Base"], undefined);
 
-  const audioAuto = buildModelCandidates({
-    selectedModel: "auto",
-    syncedModels: ["claude-sonnet-4", "gemini-3-flash"],
-    requireAudio: true
-  });
-  assert.ok(audioAuto.includes("gemini-3-flash"));
-  assert.equal(audioAuto.includes("claude-sonnet-4"), false);
-
-  assert.throws(
-    () => buildModelCandidates({ selectedModel: "claude-sonnet-4", requireAudio: true }),
-    (err) => Boolean(err.isTextOnlyModel)
-  );
+  const auto = buildModelCandidates({ selectedModel: "auto", syncedModels: ["claude-sonnet-4", "gemini-3-flash"] });
+  assert.deepEqual(auto.slice(0, 2), ["claude-sonnet-4", "gemini-3-flash"]);
+  const picked = buildModelCandidates({ selectedModel: "gemini-3-flash", syncedModels: ["claude-sonnet-4", "gemini-3-flash"] });
+  assert.equal(picked[0], "gemini-3-flash");
+  assert.equal(picked.filter((m) => m === "gemini-3-flash").length, 1);
   assert.throws(() => buildModelCandidates({ selectedModel: "__custom__", customModel: "  " }));
 
   const customFirst = buildModelCandidates({ selectedModel: "__custom__", customModel: "models/gemini-3-pro" });
@@ -470,233 +404,6 @@ test("callGatewayOpenAiEndpoint retries without response_format on 400 unsupport
   );
 });
 
-test("audio payload handles 400 unsupported_feature according to allowAudioJsonFallback", async () => {
-  resetGatewayFeatureCache();
-
-  await withStubbedGlobals(
-    {
-      fetchImpl: async (_url, init) => {
-        const body = JSON.parse(init.body);
-        if (body.response_format) {
-          return makeJsonResponse(400, {
-            error: {
-              message: "Requested feature is not supported.",
-              type: "invalid_request_error",
-              code: "unsupported_feature"
-            }
-          });
-        }
-        return makeJsonResponse(200, {
-          choices: [{ message: { content: '{"ok":"audio"}' } }]
-        });
-      }
-    },
-    async () => {
-      const audioPayload = { base64: "UklGRg==", cleanMime: "audio/wav" };
-      let callCount = 0;
-      const origFetch = globalThis.fetch;
-      globalThis.fetch = async (url, init) => {
-        callCount += 1;
-        return origFetch(url, init);
-      };
-
-      // Without allowAudioJsonFallback, ambiguous 400 rejects audio immediately in 1 request
-      await assert.rejects(
-        () =>
-          callLLMWithFallback({
-            baseUrl: "https://gw-audio.example.com",
-            apiKey: "sk-test-key",
-            localProxyAvailable: false,
-            selectedModel: "gemini-3-flash",
-            prompt: "analyze",
-            audioPayload
-          }),
-        (err) => Boolean(err.isAudioRejected)
-      );
-      assert.equal(callCount, 1);
-
-      // With allowAudioJsonFallback: true, retries without response_format and caches
-      const res = await callLLMWithFallback({
-        baseUrl: "https://gw-audio.example.com",
-        apiKey: "sk-test-key",
-        localProxyAvailable: false,
-        selectedModel: "gemini-3-flash",
-        prompt: "analyze",
-        audioPayload,
-        allowAudioJsonFallback: true
-      });
-      assert.equal(res.text, '{"ok":"audio"}');
-      assert.equal(callCount, 3); // 1 rejected + 2 for fallback retry
-      assert.equal(isJsonModeUnsupportedCached("https://gw-audio.example.com", "gemini-3-flash"), true);
-    }
-  );
-});
-
-test("runGatewayDiagnostics verifies text compatibility and caches json_object fallback when audio is unsupported", async () => {
-  resetGatewayFeatureCache();
-  const baseUrl = "https://gw-diag.example.com";
-
-  await withStubbedGlobals(
-    {
-      withLocalhostWindow: true,
-      fetchImpl: async (url, init) => {
-        if (url === "/api/health") {
-          return makeJsonResponse(200, { ok: true, proxy: true, runtime: "node" });
-        }
-        if (url === "/api/proxy/v1/models") {
-          return makeJsonResponse(200, {
-            data: [{ id: "gemini-3-flash" }, { id: "claude-sonnet-4" }]
-          });
-        }
-        if (url === "/api/proxy/v1/chat/completions") {
-          const body = JSON.parse(init.body);
-          const msgContent = body.messages?.[0]?.content;
-          if (Array.isArray(msgContent)) {
-            return makeJsonResponse(400, {
-              error: {
-                message: "Requested feature is not supported.",
-                type: "invalid_request_error",
-                code: "unsupported_feature"
-              }
-            });
-          }
-          if (body.response_format) {
-            return makeJsonResponse(400, {
-              error: {
-                message: "Requested feature is not supported.",
-                type: "invalid_request_error",
-                code: "unsupported_feature"
-              }
-            });
-          }
-          return makeJsonResponse(200, {
-            choices: [{ message: { content: '{"ok":true}' } }]
-          });
-        }
-        throw new Error(`Unexpected fetch URL: ${url}`);
-      }
-    },
-    async () => {
-      const diag = await runGatewayDiagnostics({
-        baseUrl,
-        apiKey: "sk-test-key",
-        includeAudioProbe: true
-      });
-      assert.equal(diag.status, "audio_unsupported");
-      assert.equal(diag.textProbeOk, true);
-      assert.equal(diag.textProbeModel, "gemini-3-flash");
-      assert.equal(diag.jsonModeSupported, false);
-      assert.equal(isJsonModeUnsupportedCached(baseUrl, "gemini-3-flash"), true);
-    }
-  );
-});
-
-test("runGatewayDiagnostics reports text_probe_failed when both audio and text probes fail", async () => {
-  resetGatewayFeatureCache();
-  const baseUrl = "https://gw-fail.example.com";
-
-  await withStubbedGlobals(
-    {
-      withLocalhostWindow: true,
-      fetchImpl: async (url, init) => {
-        if (url === "/api/health") {
-          return makeJsonResponse(200, { ok: true, proxy: true, runtime: "node" });
-        }
-        if (url === "/api/proxy/v1/models") {
-          return makeJsonResponse(200, { data: [{ id: "gemini-3-flash" }] });
-        }
-        if (url === "/api/proxy/v1/chat/completions") {
-          const body = JSON.parse(init.body);
-          if (Array.isArray(body.messages?.[0]?.content)) {
-            return makeJsonResponse(400, {
-              error: {
-                message: "Requested feature is not supported.",
-                type: "invalid_request_error",
-                code: "unsupported_feature"
-              }
-            });
-          }
-          if (body.response_format) {
-            return makeJsonResponse(400, {
-              error: { code: "unsupported_feature", message: "Unsupported" }
-            });
-          }
-          return makeJsonResponse(500, {
-            error: { message: "Upstream model unavailable" }
-          });
-        }
-        throw new Error(`Unexpected fetch URL: ${url}`);
-      }
-    },
-    async () => {
-      const diag = await runGatewayDiagnostics({
-        baseUrl,
-        apiKey: "sk-test-key",
-        includeAudioProbe: true
-      });
-      assert.equal(diag.status, "text_probe_failed");
-      assert.equal(diag.textProbeOk, false);
-      assert.equal(diag.textProbeModel, "gemini-3-flash");
-    }
-  );
-});
-
-test("runGatewayDiagnostics skips WAV probe by default and returns text_ready", async () => {
-  resetGatewayFeatureCache();
-  const baseUrl = "https://gw-text-only.example.com";
-  let chatCalls = 0;
-  let audioCalls = 0;
-
-  await withStubbedGlobals(
-    {
-      withLocalhostWindow: true,
-      fetchImpl: async (url, init) => {
-        if (url === "/api/health") {
-          return makeJsonResponse(200, { ok: true, proxy: true, runtime: "node" });
-        }
-        if (url === "/api/proxy/v1/models") {
-          return makeJsonResponse(200, {
-            data: [{ id: "gemini-3-flash" }, { id: "claude-sonnet-4" }]
-          });
-        }
-        if (url === "/api/proxy/v1/chat/completions") {
-          chatCalls += 1;
-          const body = JSON.parse(init.body);
-          if (Array.isArray(body.messages?.[0]?.content)) {
-            audioCalls += 1;
-          }
-          if (body.response_format) {
-            return makeJsonResponse(400, {
-              error: {
-                message: "Requested feature is not supported.",
-                type: "invalid_request_error",
-                code: "unsupported_feature"
-              }
-            });
-          }
-          return makeJsonResponse(200, {
-            choices: [{ message: { content: '{"ok":true}' } }]
-          });
-        }
-        throw new Error(`Unexpected fetch URL: ${url}`);
-      }
-    },
-    async () => {
-      const diag = await runGatewayDiagnostics({
-        baseUrl,
-        apiKey: "sk-test-key"
-      });
-      assert.equal(diag.status, "text_ready");
-      assert.equal(diag.textProbeOk, true);
-      assert.equal(diag.textProbeModel, "gemini-3-flash");
-      assert.equal(diag.jsonModeSupported, false);
-      assert.equal(audioCalls, 0);
-      assert.equal(chatCalls, 2);
-      assert.equal(isJsonModeUnsupportedCached(baseUrl, "gemini-3-flash"), true);
-    }
-  );
-});
-
 test("runGatewayDiagnostics text probe sends max_tokens: 256 and formats empty HTTP 200 errors without (HTTP ?)", async () => {
   resetGatewayFeatureCache();
   const baseUrl = "https://gw-thinking.example.com";
@@ -731,7 +438,7 @@ test("runGatewayDiagnostics text probe sends max_tokens: 256 and formats empty H
       });
       assert.deepEqual(observedMaxTokens, [256]);
       assert.equal(diag.status, "text_probe_failed");
-      assert.equal(diag.message, "텍스트 초안 생성 호출 실패");
+      assert.equal(diag.message, "텍스트 생성 점검 실패");
       assert.doesNotMatch(diag.message, /HTTP \?/);
       assert.match(diag.detail, /응답 텍스트 없음 \(length\)/);
     }
@@ -1068,190 +775,6 @@ test("createSpeechController reports elapsed seconds with each finalized result"
     if (prevWindow === undefined) delete globalThis.window;
     else globalThis.window = prevWindow;
   }
-});
-
-test("judgeAudioProbe compares prompt_tokens with and without audio", () => {
-  assert.equal(judgeAudioProbe({ controlTokens: 40, audioTokens: 104, audioSeconds: 2 }).verdict, "delivered");
-  const dropped = judgeAudioProbe({ controlTokens: 40, audioTokens: 41, audioSeconds: 2 });
-  assert.equal(dropped.verdict, "dropped");
-  assert.equal(dropped.diff, 1);
-  assert.equal(dropped.expected, 64);
-  assert.equal(judgeAudioProbe({ controlTokens: 40, audioTokens: undefined }).verdict, "inconclusive");
-  assert.equal(judgeAudioProbe({ controlTokens: 0, audioTokens: 0 }).verdict, "inconclusive");
-});
-
-function makeAudioProbeFetch({ controlUsage, audioUsage }) {
-  const seen = { control: 0, audio: 0, text: 0 };
-  const fetchImpl = async (url, init) => {
-    if (url === "/api/health") return makeJsonResponse(200, { ok: true, proxy: true, runtime: "node" });
-    if (url === "/api/proxy/v1/models") return makeJsonResponse(200, { data: [{ id: "gemini-3-flash" }] });
-    if (url === "/api/proxy/v1/chat/completions") {
-      const body = JSON.parse(init.body);
-      const userMsg = body.messages.find((m) => m.role === "user");
-      if (Array.isArray(userMsg.content)) {
-        seen.audio += 1;
-        assert.equal(userMsg.content[1].type, "input_audio");
-        // 2초 16kHz 16bit WAV → base64 약 85KB (무음 0.4초 프로브보다 큼)
-        assert.ok(userMsg.content[1].input_audio.data.length > 80000);
-        return makeJsonResponse(200, { choices: [{ message: { content: "삐" } }], ...(audioUsage ? { usage: audioUsage } : {}) });
-      }
-      if (body.response_format || /JSON/.test(userMsg.content)) {
-        seen.text += 1;
-        return makeJsonResponse(200, { choices: [{ message: { content: '{"ok":true}' } }] });
-      }
-      seen.control += 1;
-      assert.equal(body.temperature, 0);
-      return makeJsonResponse(200, { choices: [{ message: { content: "없음" } }], ...(controlUsage ? { usage: controlUsage } : {}) });
-    }
-    throw new Error(`Unexpected fetch URL: ${url}`);
-  };
-  return { fetchImpl, seen };
-}
-
-test("runGatewayDiagnostics marks audio supported only when audio adds prompt tokens", async () => {
-  resetGatewayFeatureCache();
-  const { fetchImpl, seen } = makeAudioProbeFetch({
-    controlUsage: { prompt_tokens: 38 },
-    audioUsage: { prompt_tokens: 102 }
-  });
-  await withStubbedGlobals({ withLocalhostWindow: true, fetchImpl }, async () => {
-    const diag = await runGatewayDiagnostics({ baseUrl: "https://gw-probe1.example.com", apiKey: "sk-test-key", includeAudioProbe: true });
-    assert.equal(diag.status, "audio_supported");
-    assert.equal(diag.audioProbe.diff, 64);
-    assert.match(diag.detail, /38토큰 → 음성 2초 포함 102토큰/);
-    assert.deepEqual(seen, { control: 1, audio: 1, text: 0 });
-  });
-});
-
-test("runGatewayDiagnostics reports silently dropped audio as unsupported (HTTP 200 but no token increase)", async () => {
-  resetGatewayFeatureCache();
-  const { fetchImpl, seen } = makeAudioProbeFetch({
-    controlUsage: { prompt_tokens: 38 },
-    audioUsage: { prompt_tokens: 39 }
-  });
-  await withStubbedGlobals({ withLocalhostWindow: true, fetchImpl }, async () => {
-    const diag = await runGatewayDiagnostics({ baseUrl: "https://gw-probe2.example.com", apiKey: "sk-test-key", includeAudioProbe: true });
-    assert.equal(diag.status, "audio_unsupported");
-    assert.equal(diag.audioDropped, true);
-    assert.match(diag.message, /전달되지 않음/);
-    assert.equal(diag.textProbeOk, true);
-    assert.deepEqual(seen, { control: 1, audio: 1, text: 1 });
-  });
-});
-
-test("runGatewayDiagnostics withholds a verdict when the gateway returns no usage", async () => {
-  resetGatewayFeatureCache();
-  const { fetchImpl } = makeAudioProbeFetch({ controlUsage: null, audioUsage: null });
-  await withStubbedGlobals({ withLocalhostWindow: true, fetchImpl }, async () => {
-    const diag = await runGatewayDiagnostics({ baseUrl: "https://gw-probe3.example.com", apiKey: "sk-test-key", includeAudioProbe: true });
-    assert.equal(diag.status, "audio_inconclusive");
-    assert.match(diag.message, /판정 보류/);
-    assert.match(diag.nextAction, /tools\/audio-probe\.mjs/);
-  });
-});
-
-// 녹음 전송 경로: 음성 지원 여부를 모를 때 실제 녹음보다 먼저 토큰 비교 점검을 한다.
-function makeSendFetch({ probeAudioTokens, probeControlTokens = 38, withUsage = true }) {
-  const log = [];
-  const fetchImpl = async (url, init) => {
-    const body = JSON.parse(init.body);
-    const userMsg = body.messages.find((m) => m.role === "user");
-    const hasAudio = Array.isArray(userMsg.content);
-    const text = hasAudio ? userMsg.content[0].text : userMsg.content;
-    const isProbe = /첨부된 오디오에 들리는 소리/.test(text);
-    log.push(`${isProbe ? "probe" : "main"}:${hasAudio ? "audio" : "text"}`);
-    const usage = withUsage ? { usage: { prompt_tokens: isProbe ? (hasAudio ? probeAudioTokens : probeControlTokens) : 900 } } : {};
-    return makeJsonResponse(200, { choices: [{ message: { content: isProbe ? "없음" : `{"from":"${hasAudio ? "audio" : "transcript"}"}` } }], ...usage });
-  };
-  return { fetchImpl, log };
-}
-
-function sendArgs(overrides = {}) {
-  const detected = [];
-  const logs = [];
-  return {
-    detected,
-    logs,
-    args: {
-      blob: new Blob([new Uint8Array(4096)], { type: "audio/wav" }),
-      rawMime: "audio/wav",
-      promptAudio: { system: "규칙", user: "음성 분석 자료" },
-      promptTranscript: { system: "규칙", user: "대본 분석 자료" },
-      label: "single_1",
-      transcriptText: "[1] 대본 한 줄",
-      uploadMode: "hybrid_auto",
-      gatewayAudioSupport: "unknown",
-      keyProtocolScope: "openai_ok",
-      selectedModel: "gemini-3-flash",
-      customModel: "",
-      syncedModels: [],
-      baseUrl: "https://gw-send.example.com",
-      apiKey: "sk-test-key",
-      localProxyAvailable: false,
-      onLog: (msg, level) => logs.push({ msg, level }),
-      onAudioSupportDetected: (s) => detected.push(s),
-      ...overrides
-    }
-  };
-}
-
-test("recording path falls back to the transcript when the gateway silently drops audio", async () => {
-  resetGatewayFeatureCache();
-  const { fetchImpl, log } = makeSendFetch({ probeAudioTokens: 39 });
-  await withStubbedGlobals({ withLocalhostWindow: true, fetchImpl }, async () => {
-    const { args, detected } = sendArgs();
-    const res = await sendAudioOrTranscriptAndDispose(args);
-    assert.equal(res.text, '{"from":"transcript"}');
-    assert.deepEqual(detected, ["unsupported"]);
-    assert.deepEqual(log, ["probe:text", "probe:audio", "main:text"]); // 실제 녹음은 보내지 않음
-  });
-});
-
-test("recording path marks audio supported only after the token check passes", async () => {
-  resetGatewayFeatureCache();
-  const { fetchImpl, log } = makeSendFetch({ probeAudioTokens: 102 });
-  await withStubbedGlobals({ withLocalhostWindow: true, fetchImpl }, async () => {
-    const { args, detected } = sendArgs();
-    const res = await sendAudioOrTranscriptAndDispose(args);
-    assert.equal(res.text, '{"from":"audio"}');
-    assert.deepEqual(detected, ["supported"]);
-    assert.deepEqual(log, ["probe:text", "probe:audio", "main:audio"]);
-
-    // 이미 확인된 뒤(supported)에는 다시 점검하지 않는다
-    log.length = 0;
-    const again = sendArgs({ gatewayAudioSupport: "supported" });
-    await sendAudioOrTranscriptAndDispose(again.args);
-    assert.deepEqual(log, ["main:audio"]);
-  });
-});
-
-test("audio-only mode refuses to analyze when audio is dropped and there is no transcript", async () => {
-  resetGatewayFeatureCache();
-  const { fetchImpl, log } = makeSendFetch({ probeAudioTokens: 38 });
-  await withStubbedGlobals({ withLocalhostWindow: true, fetchImpl }, async () => {
-    const { args, detected } = sendArgs({ uploadMode: "audio_only_force", transcriptText: "" });
-    await assert.rejects(() => sendAudioOrTranscriptAndDispose(args), /모델까지 전달하지 않아/);
-    assert.deepEqual(detected, ["unsupported"]);
-    assert.deepEqual(log, ["probe:text", "probe:audio"]);
-  });
-});
-
-test("without usage info the recording is still sent after one check, but never marked supported", async () => {
-  resetGatewayFeatureCache();
-  const { fetchImpl, log } = makeSendFetch({ withUsage: false });
-  await withStubbedGlobals({ withLocalhostWindow: true, fetchImpl }, async () => {
-    const first = sendArgs();
-    const res = await sendAudioOrTranscriptAndDispose(first.args);
-    assert.equal(res.text, '{"from":"audio"}');
-    assert.deepEqual(first.detected, []);
-    assert.ok(first.logs.some((l) => /확인하지 못했습니다/.test(l.msg)));
-
-    // 같은 게이트웨이·모델은 판정 보류를 기억해 구간마다 다시 점검하지 않는다
-    log.length = 0;
-    const second = sendArgs();
-    await sendAudioOrTranscriptAndDispose(second.args);
-    assert.deepEqual(log, ["main:audio"]);
-  });
 });
 
 test("buildWebLlmPrompt makes one paste-ready message with context, rules, answer format and material", () => {

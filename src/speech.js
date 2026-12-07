@@ -9,8 +9,6 @@ export function createSpeechController({ onFinalChunk, onInterim, onStatusChange
   let lastErrorCode = "";
   let disabledReason = "";
   let lastInterim = "";
-  let currentSegmentTranscript = "";
-  let committedSegments = {};
   let isRecordingActive = false;
   let startedAtMs = null;
 
@@ -98,9 +96,6 @@ export function createSpeechController({ onFinalChunk, onInterim, onStatusChange
         const txt = (res[0] && res[0].transcript) ? res[0].transcript.trim() : "";
         if (!txt) continue;
         if (res.isFinal) {
-          currentSegmentTranscript = currentSegmentTranscript
-            ? `${currentSegmentTranscript}\n${txt}`
-            : txt;
           onFinalChunk?.(txt, { elapsedSec: elapsedNow() });
         } else {
           interim = interim ? `${interim} ${txt}` : txt;
@@ -180,9 +175,6 @@ export function createSpeechController({ onFinalChunk, onInterim, onStatusChange
     if (flushInterim && lastInterim) {
       const tail = lastInterim.trim();
       if (tail) {
-        currentSegmentTranscript = currentSegmentTranscript
-          ? `${currentSegmentTranscript}\n${tail}`
-          : tail;
         onFinalChunk?.(tail, { elapsedSec: elapsedNow() });
       }
     }
@@ -198,18 +190,9 @@ export function createSpeechController({ onFinalChunk, onInterim, onStatusChange
     }
   }
 
-  function consumeSegmentTranscript(segmentIndex) {
-    const text = (currentSegmentTranscript || "").trim();
-    committedSegments[segmentIndex] = text;
-    currentSegmentTranscript = "";
-    return text;
-  }
-
   function reset() {
     clearRestartTimer();
-    currentSegmentTranscript = "";
     lastInterim = "";
-    committedSegments = {};
     startedAtMs = null;
     networkErrorCount = 0;
     hasEverReceivedSpeech = false;
@@ -223,7 +206,6 @@ export function createSpeechController({ onFinalChunk, onInterim, onStatusChange
     setActive,
     start,
     stop,
-    consumeSegmentTranscript,
     reset
   };
 }
