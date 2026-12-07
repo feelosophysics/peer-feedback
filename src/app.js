@@ -1,7 +1,7 @@
 // 화면 흐름: 처음(home) → 녹음 중(recording) → 대본(review) → 결과(result)
 // - 녹음은 보관함(recordings.js)에 한 파일로 남기고, Gemini 키가 있으면 그 녹음을 보내 화자 라벨 대본을 받는다.
 // - 대본은 붙여넣은 화자 라벨 대본과 같은 경로로 돌아보기를 계산하고, 초안은 대본(글)으로 만든다.
-import { GEMINI_DEFAULT_BASE_URL } from "./constants.js";
+import { GEMINI_BACKUP_MODEL, GEMINI_DEFAULT_BASE_URL, GEMINI_DEFAULT_MODEL } from "./constants.js";
 import { formatLabeledLine, parseLabeledTranscript } from "./transcript.js";
 import { formatBytes, formatDuration, formatMMSS, generateId, isGeminiBaseUrl, normalizeGatewayBaseUrl, parseModelJson, sanitizeDraftText } from "./utils.js";
 import { buildFullAnalysisPrompt, buildRefinePrompt, buildWebLlmPrompt, parseChecklistItems } from "./prompts.js";
@@ -70,6 +70,7 @@ const SOURCE_LABEL = { speech: "Chrome 받아적기", gemini: "Gemini 받아적�
 const state = {
   screen: "home",
   db: null,
+  provider: "gemini", // gemini | gateway (연결 설정에서 고른 쪽)
   directMode: isHostedHttpsOrigin(), // GitHub Pages 등 프록시 없는 HTTPS 페이지: 공급자 API를 직접 부른다
   localProxyAvailable: false,
   syncedModels: [],
@@ -80,6 +81,7 @@ const state = {
   speechBackupText: "", // Gemini 대본으로 바꾸기 전의 Chrome 받아적기 대본
   labeled: null, // 화자 라벨 대본을 알아봤을 때: { parsed, roles }
   finalResult: null,
+  analyzedChecklist: "", // 마지막으로 대본을 분석할 때 쓴 체크 항목
   busy: null, // { controller } 진행 중인 모델 호출
   afterSettings: null // 연결 설정을 닫은 뒤 이어서 할 일
 };
@@ -95,14 +97,32 @@ function goTo(screen) {
 
 // ── 연결 설정 ──
 function selectedProvider() {
-  return document.querySelector('input[name="provider"]:checked')?.value || "gemini";
+  return state.provider;
 }
 
-function setProviderRadio(kind) {
-  const radio = document.querySelector(`input[name="provider"][value="${kind}"]`);
-  if (radio) radio.checked = true;
-  el.gatewayUrlField.classList.toggle("hidden", kind !== "gateway");
+// 기본은 Gemini 키 한 칸. 게이트웨이를 고르면 주소 칸이 함께 보이고, 문구가 그쪽에 맞게 바뀐다.
+const KEY_PLACEHOLDER = { gemini: "Gemini API 키 붙여넣기", gateway: "게이트웨이 키(OpenAI 호환) 붙여넣기" };
+
+function setProvider(kind) {
+  state.provider = kind === "gateway" ? "gateway" : "gemini";
+  const gateway = state.provider === "gateway";
+  el.gatewayUrlField.classList.toggle("hidden", !gateway);
+  el.settingsTitle.textContent = gateway ? "학습장 게이트웨이 연결" : "Gemini 키 연결";
+  el.btnSwitchProvider.textContent = gateway ? "Gemini 키 쓰기" : "학습장 게이트웨이 쓰기";
+  el.keyHint.classList.toggle("hidden", gateway);
+  if (!el.apiKeyInput.disabled) el.apiKeyInput.placeholder = KEY_PLACEHOLDER[state.provider];
 }
+
+// 키나 주소를 붙여넣고 잠시 뒤 연결을 확인한다. 따로 누를 버튼이 없도록.
+let autoDiagnoseTimer = null;
+function scheduleAutoDiagnose() {
+  clearTimeout(autoDiagnoseTimer);
+  autoDiagnoseTimer = setTimeout(() => {
+    const config = getConfig();
+    if (config.apiKey.length >= 20 && (selectedProvider() === "gemini" || config.baseUrl)) handleDiagnose();
+  }, 800);
+}
+let diagnoseSeq = 0; // 키를 바꿔 다시 확인하면 앞선 확인 결과는 버린다
 
 // QR로 받은 키가 있으면 그 키를 쓴다(쓸 때마다 만료 시각을 미룸). 없으면 입력칸의 키.
 function getApiKey() {
@@ -125,8 +145,9 @@ function needsProxy() {
   return selectedProvider() === "gateway" && !state.directMode && !state.localProxyAvailable;
 }
 
+// 키를 넣기 전에도 고른 쪽(Gemini·게이트웨이)의 모델 목록을 보여 준다.
 function modelListKind() {
-  return providerOf(getConfig()) === "gemini" ? "gemini" : "openai";
+  return selectedProvider() === "gemini" ? "gemini" : "openai";
 }
 
 function syncConnectionUi() {
@@ -166,7 +187,7 @@ function openSettings(reason = "", after = null) {
 
 function applyStoredConfig(stored) {
   const gemini = !stored.baseUrl || isGeminiBaseUrl(stored.baseUrl);
-  setProviderRadio(gemini ? "gemini" : "gateway");
+  setProvider(gemini ? "gemini" : "gateway");
   el.gatewayBaseUrlInput.value = gemini ? "" : stored.baseUrl;
   el.apiKeyInput.value = stored.apiKey;
   el.rememberKeyCheckbox.checked = stored.remember;
@@ -179,7 +200,7 @@ const qrKey = createQrKeyController({
   onLog: (msg, level) => log(msg, level),
   onApply: (rec, { restored }) => {
     const gemini = isGeminiBaseUrl(rec.baseUrl);
-    setProviderRadio(gemini ? "gemini" : "gateway");
+    setProvider(gemini ? "gemini" : "gateway");
     if (!gemini) el.gatewayBaseUrlInput.value = normalizeGatewayBaseUrl(rec.baseUrl);
     el.gatewayBaseUrlInput.readOnly = true;
     el.apiKeyInput.value = "";
@@ -188,14 +209,14 @@ const qrKey = createQrKeyController({
     el.btnToggleKey.disabled = true;
     el.rememberKeyCheckbox.disabled = true;
     resetConnectionState();
-    if (!restored) syncModels(true);
+    if (!restored) handleDiagnose();
   },
   onEnd: () => {
     // QR 이전에 쓰던 입력칸 값(있다면)을 저장소에서 다시 채운다.
     applyStoredConfig(loadStoredGatewayConfig());
     el.gatewayBaseUrlInput.readOnly = false;
     el.apiKeyInput.disabled = false;
-    el.apiKeyInput.placeholder = "키 붙여넣기 (기본: 탭을 닫으면 지움)";
+    el.apiKeyInput.placeholder = KEY_PLACEHOLDER[selectedProvider()];
     el.btnToggleKey.disabled = false;
     el.rememberKeyCheckbox.disabled = false;
     resetConnectionState();
@@ -228,13 +249,18 @@ async function syncModels(silent = false) {
     }
     state.syncedModels = models;
     renderModelSelectOptions(el, models, modelListKind());
-    el.modelSyncStatus.textContent = models.length
-      ? `모델 ${models.length}개 확인됨 · 자동은 ${models[0]}부터 씁니다.`
-      : "조건에 맞는 모델이 없어 기본 목록을 씁니다.";
+    el.modelSyncStatus.textContent = describeModelList(models);
   } catch (err) {
-    el.modelSyncStatus.textContent = `모델 목록을 받지 못해 기본 목록을 씁니다 (${err.message})`;
+    el.modelSyncStatus.textContent = `모델 목록을 받지 못했어요. 자동 설정은 그대로 씁니다 (${err.message})`;
     if (!silent) log(`모델 목록 받기 실패: ${err.message}`, "warn");
   }
+}
+
+function describeModelList(models) {
+  if (!models.length) return "이 키로 쓸 수 있는 모델을 찾지 못했어요. 자동 설정은 그대로 씁니다.";
+  return selectedProvider() === "gemini"
+    ? `이 키로 쓸 수 있는 모델 ${models.length}개 · 자동은 ${GEMINI_DEFAULT_MODEL}, 붐비면 ${GEMINI_BACKUP_MODEL}`
+    : `모델 ${models.length}개 확인됨 · 자동은 ${models[0]}부터 씁니다.`;
 }
 
 async function handleDiagnose() {
@@ -251,17 +277,23 @@ async function handleDiagnose() {
     return;
   }
   el.btnDiagnoseGateway.disabled = true;
+  const seq = ++diagnoseSeq;
   const stepLabels = providerOf(config) === "gemini" ? ["1. 키 확인", "2. 글 생성"] : ["1. 실행기", "2. 키·모델", "3. 글 생성"];
   try {
     const result = await runDiagnostics({
       config,
       directMode: state.directMode,
-      onProgress: ({ step, stepText }) =>
-        renderDiagnosticsBox(el, { variant: "loading", stepIndex: step, stepLabels, title: stepText, detail: "잠시만 기다려 주세요." })
+      onProgress: ({ step, stepText }) => {
+        if (seq === diagnoseSeq) {
+          renderDiagnosticsBox(el, { variant: "loading", stepIndex: step, stepLabels, title: stepText, detail: "잠시만 기다려 주세요." });
+        }
+      }
     });
+    if (seq !== diagnoseSeq) return;
     if (result.syncedModels?.length) {
       state.syncedModels = result.syncedModels;
       renderModelSelectOptions(el, result.syncedModels, modelListKind());
+      el.modelSyncStatus.textContent = describeModelList(result.syncedModels);
     }
     if (result.status === "proxy_missing") state.localProxyAvailable = false;
     else if (result.runtime && result.runtime !== "direct") state.localProxyAvailable = true;
@@ -377,6 +409,8 @@ function resetSession() {
   el.speechInterimLine.textContent = "";
   el.reviewerDraftTextarea.value = "";
   el.revieweeDraftTextarea.value = "";
+  el.resultModelNote.textContent = "";
+  el.refineCard.open = false;
   clearTranscriptBackup();
   renderLabeledView();
   syncTranscriptMeta();
@@ -413,12 +447,14 @@ function setActionsDisabled(disabled) {
   }
 }
 
-function llmHooks(signal) {
+// forDraft: 초안을 쓴 모델은 결과 화면에도 적어 둔다(예비 모델로 넘어갔는지 보이게).
+function llmHooks(signal, { forDraft = false } = {}) {
   return {
     signal,
     onLog: (msg, level) => log(msg, level),
     onModelUsed: (modelId) => {
       el.statUsedModel.textContent = modelId;
+      if (forDraft) el.resultModelNote.textContent = `· 사용한 모델: ${modelId}`;
     }
   };
 }
@@ -672,13 +708,14 @@ async function generateDrafts() {
     await runBusy("초안을 만드는 중… 보통 10–40초 걸려요", async (signal) => {
       const prepared = prepareTranscript(transcriptText);
       const prompt = buildFullAnalysisPrompt({ ...getDraftOptions(), numberedTranscript: prepared.numbered, labeledRoles: prepared.roles });
-      const { text } = await generateJson({ config: getConfig(), prompt, ...llmHooks(signal) });
+      const { text } = await generateJson({ config: getConfig(), prompt, ...llmHooks(signal, { forDraft: true }) });
       const parsed = parseModelJson(text);
       const utterances = prepared.labeled
         ? buildLabeledUtterances(prepared.labeled.entries, prepared.roles, parsed.utterances)
         : resolveUtterances(parsed.utterances, prepared.lines, prepared.times);
       applyFinalResult(parsed, utterances, prepared);
       clearTranscriptBackup();
+      state.analyzedChecklist = el.checklistInput.value.trim();
       log(`대본(${transcriptText.length}자)으로 초안 생성 완료 · 자동 백업 대본은 지움`, "ok");
       goTo("result");
     });
@@ -705,7 +742,7 @@ async function regenerateDraftsFromPoints() {
         activePoints: checkedPoints,
         inferredRoles: state.finalResult.inferredRoles
       });
-      const { text } = await generateJson({ config: getConfig(), prompt, ...llmHooks(signal) });
+      const { text } = await generateJson({ config: getConfig(), prompt, ...llmHooks(signal, { forDraft: true }) });
       const parsed = parseModelJson(text);
       state.finalResult.reviewerToRevieweeDraft = sanitizeDraftText(parsed.reviewerToRevieweeDraft);
       state.finalResult.revieweeToReviewerDraft = sanitizeDraftText(parsed.revieweeToReviewerDraft);
@@ -793,7 +830,7 @@ async function copyWebLlmPrompt() {
         .map((line, idx) => (Number.isFinite(times[idx]) ? `[${idx + 1}] (${formatMMSS(times[idx])}) ${line}` : `[${idx + 1}] ${line}`))
         .join("\n");
   const message = buildWebLlmPrompt({ ...getDraftOptions(), numberedTranscript, labeledRoles: roles });
-  await copyTextToClipboard(message, el.btnCopyWebLlmPrompt, "키 없이: 웹 LLM용 메시지 복사");
+  await copyTextToClipboard(message, el.btnCopyWebLlmPrompt, "웹 LLM용 메시지 복사");
   log(`웹 LLM용 메시지 복사(${message.length}자, 대본 ${lines.length}줄) · API로는 보내지 않음`, "ok");
 }
 
@@ -938,17 +975,21 @@ function bindEvents() {
   el.btnRecheckProxy.addEventListener("click", detectLocalProxy);
 
   // 연결 설정
-  for (const radio of document.querySelectorAll('input[name="provider"]')) {
-    radio.addEventListener("change", () => {
-      setProviderRadio(selectedProvider());
-      resetConnectionState();
-      persistInputs();
-      if (selectedProvider() === "gateway" && !state.directMode) detectLocalProxy();
-    });
-  }
+  el.btnSwitchProvider.addEventListener("click", () => {
+    setProvider(selectedProvider() === "gemini" ? "gateway" : "gemini");
+    resetConnectionState();
+    persistInputs();
+    if (selectedProvider() === "gateway") {
+      if (!state.directMode) detectLocalProxy();
+      el.gatewayBaseUrlInput.focus();
+    } else {
+      el.apiKeyInput.focus();
+    }
+  });
   el.apiKeyInput.addEventListener("input", () => {
     resetConnectionState();
     persistInputs();
+    scheduleAutoDiagnose();
   });
   el.gatewayBaseUrlInput.addEventListener("input", () => {
     resetConnectionState();
@@ -958,6 +999,7 @@ function bindEvents() {
     const raw = el.gatewayBaseUrlInput.value.trim();
     el.gatewayBaseUrlInput.value = raw ? normalizeGatewayBaseUrl(raw) : "";
     persistInputs();
+    scheduleAutoDiagnose();
   });
   el.rememberKeyCheckbox.addEventListener("change", persistInputs);
   el.btnToggleKey.addEventListener("click", () => {
@@ -1042,7 +1084,10 @@ function bindEvents() {
     goTo("home");
   });
   el.btnSwapRoles.addEventListener("click", swapRolesAndRegenerate);
-  el.btnRegenerateDrafts.addEventListener("click", regenerateDraftsFromPoints);
+  // 체크 항목이 바뀌었으면 대본부터 다시 분석하고, 아니면 고른 포인트·말투·분량으로 초안만 다시 쓴다.
+  el.btnRegenerateDrafts.addEventListener("click", () =>
+    el.checklistInput.value.trim() !== state.analyzedChecklist ? generateDrafts() : regenerateDraftsFromPoints()
+  );
   el.btnAddCustomPoint.addEventListener("click", addCustomPoint);
   el.customPointInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {

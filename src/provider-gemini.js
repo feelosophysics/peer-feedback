@@ -1,6 +1,6 @@
 // Gemini 공식 API(generativelanguage.googleapis.com)를 브라우저에서 직접 부른다.
 // 녹음(webm 등)을 WAV로 바꾸지 않고 그대로 인라인으로 보내, 화자를 구분한 대본을 받는다.
-import { GEMINI_FALLBACK_MODELS, GEMINI_INLINE_LIMIT_BYTES } from "./constants.js";
+import { GEMINI_AUTO_MODELS, GEMINI_INLINE_LIMIT_BYTES } from "./constants.js";
 import { blobToBase64 } from "./audio.js";
 import {
   formatBytes,
@@ -46,31 +46,41 @@ export function extractGeminiText(json) {
   return { text, finishReason };
 }
 
-/** 모델 목록에서 글 생성에 쓸 수 있는 Gemini 3 이상 모델만 고르고, flash → pro → lite 순으로 놓는다. */
+/**
+ * 고급 설정의 전체 목록용: 녹음과 글을 generateContent로 처리할 수 있는 Gemini 3 이상 모델만 고른다.
+ * 실시간(live)·번역·받아적기 전용·음성 합성 모델은 뺀다. 자동 모델을 맨 앞에, 나머지는 새 버전부터 놓는다.
+ */
 export function pickGeminiModels(rawModels = []) {
   const ids = rawModels
     .filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes("generateContent"))
     .map((m) => String(m.name || m.id || "").replace(/^models\//, ""))
-    .filter((id) => /^gemini-/i.test(id) && isGatewayChatModelAllowed(id) && !/live|thinking-exp|learnlm/i.test(id));
-  const rank = (id) => (/lite/i.test(id) ? 2 : /flash/i.test(id) ? 0 : /pro/i.test(id) ? 1 : 3);
+    .filter((id) => /^gemini-/i.test(id) && isGatewayChatModelAllowed(id) && !/live|translate|thinking-exp|learnlm/i.test(id));
+  const autoRank = (id) => {
+    const i = GEMINI_AUTO_MODELS.indexOf(id);
+    return i < 0 ? GEMINI_AUTO_MODELS.length : i;
+  };
   const version = (id) => {
     const v = parseGeminiVersion(id);
     return v ? v.major * 100 + v.minor : 0;
   };
   return Array.from(new Set(ids)).sort(
-    (a, b) => rank(a) - rank(b) || version(b) - version(a) || Number(/preview|exp/i.test(a)) - Number(/preview|exp/i.test(b)) || a.localeCompare(b)
+    (a, b) =>
+      autoRank(a) - autoRank(b) ||
+      version(b) - version(a) ||
+      Number(/preview|exp/i.test(a)) - Number(/preview|exp/i.test(b)) ||
+      a.localeCompare(b)
   );
 }
 
-export function geminiModelCandidates({ selectedModel = "auto", customModel = "", syncedModels = [] }) {
-  const pool = syncedModels.length > 0 ? syncedModels : GEMINI_FALLBACK_MODELS;
+/** 자동이면 기본 → 예비 모델 순서로, 직접 고른 모델이면 그 모델만 쓴다(다른 체급으로 몰래 바꾸지 않는다). */
+export function geminiModelCandidates({ selectedModel = "auto", customModel = "" }) {
   if (selectedModel === "__custom__") {
     const custom = String(customModel || "").trim().replace(/^models\//, "");
     if (!custom) throw new Error("직접 입력할 모델 ID를 적어주세요.");
-    return Array.from(new Set([custom, ...pool]));
+    return [custom];
   }
-  if (!selectedModel || selectedModel === "auto") return [...pool];
-  return Array.from(new Set([selectedModel, ...pool]));
+  if (!selectedModel || selectedModel === "auto") return [...GEMINI_AUTO_MODELS];
+  return [selectedModel];
 }
 
 async function readError(res) {
@@ -196,7 +206,7 @@ export async function runGeminiDiagnostics({ apiKey, onProgress, fetchImpl = fet
       nextAction: isNet ? "인터넷 연결을 확인해 주세요." : "Google AI Studio에서 키를 다시 복사해 붙여넣어 주세요."
     };
   }
-  const models = syncedModels.length > 0 ? syncedModels : GEMINI_FALLBACK_MODELS;
+  const models = [...GEMINI_AUTO_MODELS];
   onProgress?.({ step: 2, stepText: `2/2 · 글 생성 점검 중 (${models[0]})...` });
   try {
     const { modelId } = await callGeminiWithFallback({
@@ -220,7 +230,7 @@ export async function runGeminiDiagnostics({ apiKey, onProgress, fetchImpl = fet
       syncedModels,
       message: "Gemini 글 생성 점검 실패",
       detail: err.message,
-      nextAction: "잠시 뒤 다시 시도하거나 고급 설정에서 다른 모델을 골라 주세요."
+      nextAction: "잠시 뒤 다시 시도해 주세요. 무료 키는 분당·일일 사용량 한도에 걸렸을 수 있어요."
     };
   }
 }

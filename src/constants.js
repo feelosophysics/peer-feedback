@@ -12,12 +12,14 @@ export const WEB_SPEECH_PREF_STORAGE = "peer_feedback_web_speech";
 export const CHUNK_TIMESLICE_MS = 5000; // 5초마다 녹음 조각을 저장
 export const AUDIO_BITRATE_BPS = 24000; // 24kbps 말소리 녹음 (1시간 약 11MB)
 
-// Gemini에 녹음을 한 번에(인라인) 보낼 수 있는 원본 크기 상한. base64로 늘어나도 약 19MB로 20MB 안에 든다.
-export const GEMINI_INLINE_LIMIT_BYTES = 14 * 1024 * 1024;
+// Gemini에 녹음을 한 번에(인라인) 보낼 수 있는 원본 크기 상한. 요청 하나는 20MB까지이고 base64로 약 1.33배가 되므로 여유를 둔다.
+export const GEMINI_INLINE_LIMIT_BYTES = 13 * 1024 * 1024;
 export const GEMINI_HOST = "generativelanguage.googleapis.com";
 export const GEMINI_DEFAULT_BASE_URL = `https://${GEMINI_HOST}`;
-// 모델 목록을 받지 못했을 때 차례로 시도할 Gemini 모델
-export const GEMINI_FALLBACK_MODELS = ["gemini-3-flash", "gemini-3-flash-preview", "gemini-flash-latest"];
+// 자동: 기본 모델을 쓰고, 붐비거나(429·5xx) 없을 때만 비슷한 체급의 예비 모델로 한 번 넘긴다.
+export const GEMINI_DEFAULT_MODEL = "gemini-4-hydrogen";
+export const GEMINI_BACKUP_MODEL = "gemini-3.8-flash";
+export const GEMINI_AUTO_MODELS = [GEMINI_DEFAULT_MODEL, GEMINI_BACKUP_MODEL];
 
 // OpenAI 호환 게이트웨이 기본 CHAT 모델 카탈로그 (구형 2.5 이하 및 비-CHAT 제외)
 export const GATEWAY_MODEL_CATALOG = [

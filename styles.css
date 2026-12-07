@@ -995,11 +995,8 @@ canvas#waveformCanvas {
 }
 
 /* QR로 키 받기 */
+/* QR 받기: 스캔 중이거나 받은 키를 쓸 때만 내용이 보인다 */
 .qr-key-box {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface-alt);
-  padding: 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1351,31 +1348,27 @@ canvas#waveformCanvas {
   background: var(--warn-soft);
   font-size: 0.9rem;
 }
-.provider-pick {
-  border: none;
-  padding: 0;
-  margin: 0 0 12px;
+.key-field {
   display: flex;
-  flex-direction: column;
   gap: 8px;
+  margin-top: 4px;
 }
-.provider-pick legend {
-  font-weight: 600;
-  margin-bottom: 6px;
+.key-field input {
+  flex: 1;
+  padding: 12px 14px;
+  font-size: 1rem;
 }
-.provider-option {
+.settings-links {
   display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  cursor: pointer;
-  font-weight: 400;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+  font-size: 0.9rem;
+  color: var(--text-subtle);
 }
-.provider-option:has(input:checked) {
-  border-color: var(--primary);
-  background: var(--primary-soft);
+.settings-advanced {
+  margin-top: 4px;
 }
 .settings-notes {
   margin: 12px 0 0;

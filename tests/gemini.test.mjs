@@ -64,25 +64,30 @@ test("extractGeminiText skips thought parts and explains blocked or empty replie
   assert.throws(() => extractGeminiText({ candidates: [{ content: { parts: [] }, finishReason: "MAX_TOKENS" }] }), /MAX_TOKENS/);
 });
 
-test("pickGeminiModels keeps generateContent Gemini 3+ models, flash before pro before lite", () => {
+test("pickGeminiModels puts the auto models first, then newer versions, and drops live/translate/transcribe/tts", () => {
+  const gen = ["generateContent"];
   const picked = pickGeminiModels([
-    { name: "models/gemini-2.5-flash", supportedGenerationMethods: ["generateContent"] },
-    { name: "models/gemini-3-pro", supportedGenerationMethods: ["generateContent"] },
-    { name: "models/gemini-3-flash-lite", supportedGenerationMethods: ["generateContent"] },
-    { name: "models/gemini-3-flash", supportedGenerationMethods: ["generateContent"] },
-    { name: "models/gemini-3-flash-preview", supportedGenerationMethods: ["generateContent"] },
-    { name: "models/gemini-embedding-001", supportedGenerationMethods: ["embedContent"] },
-    { name: "models/gemini-3-flash-live", supportedGenerationMethods: ["generateContent"] }
+    { name: "models/gemini-2.5-flash", supportedGenerationMethods: gen },
+    { name: "models/gemini-3.5-flash-lite", supportedGenerationMethods: gen },
+    { name: "models/gemini-3.8-flash", supportedGenerationMethods: gen },
+    { name: "models/gemini-4-neon", supportedGenerationMethods: gen },
+    { name: "models/gemini-3.1-pro-preview", supportedGenerationMethods: gen },
+    { name: "models/gemini-4-hydrogen", supportedGenerationMethods: gen },
+    { name: "models/gemini-4-live", supportedGenerationMethods: gen },
+    { name: "models/gemini-4-live-translate", supportedGenerationMethods: gen },
+    { name: "models/gemini-3.5-transcribe", supportedGenerationMethods: gen },
+    { name: "models/gemini-3.1-flash-tts-preview", supportedGenerationMethods: gen },
+    { name: "models/gemini-embedding-001", supportedGenerationMethods: ["embedContent"] }
   ]);
-  assert.deepEqual(picked, ["gemini-3-flash", "gemini-3-flash-preview", "gemini-3-pro", "gemini-3-flash-lite"]);
+  assert.deepEqual(picked, ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-4-neon", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"]);
 });
 
-test("geminiModelCandidates prefers the chosen or custom model, then the synced list", () => {
-  assert.deepEqual(geminiModelCandidates({ syncedModels: ["a", "b"] }), ["a", "b"]);
-  assert.deepEqual(geminiModelCandidates({ selectedModel: "b", syncedModels: ["a", "b"] }), ["b", "a"]);
-  assert.deepEqual(geminiModelCandidates({ selectedModel: "__custom__", customModel: "models/x", syncedModels: ["a"] }), ["x", "a"]);
+test("geminiModelCandidates: auto is Hydrogen then 3.8 Flash only; a chosen model is used alone", () => {
+  assert.deepEqual(geminiModelCandidates({}), ["gemini-4-hydrogen", "gemini-3.8-flash"]);
+  assert.deepEqual(geminiModelCandidates({ selectedModel: "auto", syncedModels: ["gemini-3.5-flash-lite"] }), ["gemini-4-hydrogen", "gemini-3.8-flash"]);
+  assert.deepEqual(geminiModelCandidates({ selectedModel: "gemini-4-neon" }), ["gemini-4-neon"]);
+  assert.deepEqual(geminiModelCandidates({ selectedModel: "__custom__", customModel: "models/x" }), ["x"]);
   assert.throws(() => geminiModelCandidates({ selectedModel: "__custom__", customModel: " " }));
-  assert.ok(geminiModelCandidates({}).length > 0); // 목록을 못 받으면 기본 목록
 });
 
 test("callGeminiWithFallback moves on after 404/429/5xx and stops on key errors", async () => {
@@ -139,12 +144,12 @@ test("runGeminiDiagnostics reports a bad key, and a working key with its model",
     apiKey: "good",
     fetchImpl: async (url) =>
       url.includes("/models?")
-        ? jsonResponse(200, { models: [{ name: "models/gemini-3-flash", supportedGenerationMethods: ["generateContent"] }] })
+        ? jsonResponse(200, { models: [{ name: "models/gemini-4-hydrogen", supportedGenerationMethods: ["generateContent"] }] })
         : textReply('{"ok":true}')
   });
   assert.equal(ok.status, "text_ready");
-  assert.equal(ok.textProbeModel, "gemini-3-flash");
-  assert.deepEqual(ok.syncedModels, ["gemini-3-flash"]);
+  assert.equal(ok.textProbeModel, "gemini-4-hydrogen");
+  assert.deepEqual(ok.syncedModels, ["gemini-4-hydrogen"]);
 });
 
 test("the audio transcript prompt asks for the labeled line format, and that format parses", () => {
