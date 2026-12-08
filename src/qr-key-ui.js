@@ -1,4 +1,4 @@
-// 'QR로 키 받기' 화면 동작: 웹캠으로 QR을 읽어 키를 이 탭에만 넣고, 끝내기·시간 초과 때 지운다.
+// 'QR로 키 받기' 화면 동작: 웹캠으로 QR을 읽어 키를 이 탭에만 넣고, 끝내기·미사용·최대 보관 시간 초과 때 지운다.
 // 키 보관 규칙은 qr-key.js가, 앱의 키·주소 입력칸 처리는 app.js가 맡는다(onApply / onEnd).
 import { parseKeyQrPayload } from "./qr-key.js";
 
@@ -134,7 +134,8 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
     el.btnQrKeyStart.classList.toggle("hidden", active);
     if (active) {
       const min = Math.max(1, Math.ceil(session.remainingMs() / 60000));
-      el.qrKeyRemain.textContent = `쓰지 않으면 약 ${min}분 뒤 자동으로 지웁니다`;
+      const hard = new Date(session.hardExpiresAt()).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
+      el.qrKeyRemain.textContent = `쓰지 않으면 약 ${min}분 뒤, 쓰는 중이어도 ${hard}에 자동으로 지웁니다`;
     }
   }
 
@@ -172,7 +173,7 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
     if (!wasActive) return;
     onEnd(reason);
     const msg = reason === "expired"
-      ? "오래 쓰지 않아 QR로 받은 키를 지웠습니다."
+      ? "보관 시간이 지나 QR로 받은 키를 지웠습니다. 계속 쓰려면 QR을 다시 받으세요."
       : "QR로 받은 키를 지웠습니다.";
     setStatus(msg, reason === "expired" ? "warn" : "ok");
     onLog?.(msg, "ok");

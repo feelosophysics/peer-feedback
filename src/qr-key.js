@@ -1,9 +1,11 @@
 // QR로 받은 API 키를 이 탭에만 잠깐 보관한다.
 // - sessionStorage에만 둔다(탭을 닫으면 브라우저가 지움). localStorage에는 절대 쓰지 않는다.
-// - 마지막으로 쓴 뒤 일정 시간이 지나면 지운다. 시계·저장소를 주입받아 DOM 없이 테스트할 수 있다.
+// - 마지막으로 쓴 뒤 일정 시간이 지나거나, 받은 뒤 최대 보관 시간이 지나면(쓰는 중이어도) 지운다.
+// - 시계·저장소를 주입받아 DOM 없이 테스트할 수 있다.
 
 export const QR_KEY_SESSION_STORAGE = "peer_feedback_qr_key_session_v1";
 export const QR_KEY_IDLE_MS = 30 * 60 * 1000; // 30분 동안 쓰지 않으면 지움
+export const QR_KEY_MAX_MS = 3 * 60 * 60 * 1000; // 받은 뒤 3시간이 지나면 쓰는 중이어도 지움
 export const QR_PAYLOAD_TAG = "pfkey1"; // 다른 QR(웹 주소 등)을 키로 착각하지 않도록 붙이는 표식
 
 /** 폰 페이지가 QR에 담는 문자열. 키는 URL에 넣지 않고 JSON으로만 담는다. */
@@ -31,16 +33,22 @@ export function parseKeyQrPayload(text) {
 
 /**
  * QR 키 보관함. storage에는 sessionStorage를 넘긴다(테스트에서는 가짜 저장소).
- * 기록 형식: { baseUrl, apiKey, lastUsedAt }
+ * 기록 형식: { baseUrl, apiKey, receivedAt, lastUsedAt }
  */
-export function createQrKeySession({ storage, now = () => Date.now(), idleMs = QR_KEY_IDLE_MS } = {}) {
+export function createQrKeySession({ storage, now = () => Date.now(), idleMs = QR_KEY_IDLE_MS, maxMs = QR_KEY_MAX_MS } = {}) {
   const read = () => {
     try {
       const raw = storage.getItem(QR_KEY_SESSION_STORAGE);
       if (!raw) return null;
       const rec = JSON.parse(raw);
       if (!rec || !rec.apiKey || !rec.baseUrl) return null;
-      return { baseUrl: String(rec.baseUrl), apiKey: String(rec.apiKey), lastUsedAt: Number(rec.lastUsedAt) || 0 };
+      // receivedAt이 없는 옛 기록은 0으로 읽혀 바로 만료된다.
+      return {
+        baseUrl: String(rec.baseUrl),
+        apiKey: String(rec.apiKey),
+        receivedAt: Number(rec.receivedAt) || 0,
+        lastUsedAt: Number(rec.lastUsedAt) || 0
+      };
     } catch {
       return null;
     }
@@ -49,8 +57,10 @@ export function createQrKeySession({ storage, now = () => Date.now(), idleMs = Q
 
   const session = {
     idleMs,
+    maxMs,
     save({ baseUrl, apiKey }) {
-      const rec = { baseUrl, apiKey, lastUsedAt: now() };
+      const at = now();
+      const rec = { baseUrl, apiKey, receivedAt: at, lastUsedAt: at };
       write(rec);
       return rec;
     },
@@ -62,7 +72,7 @@ export function createQrKeySession({ storage, now = () => Date.now(), idleMs = Q
       }
     },
     isExpired(rec, at = now()) {
-      return !rec || at - rec.lastUsedAt >= idleMs;
+      return !rec || at >= session.expiresAt(rec);
     },
     /** 살아 있는 기록을 돌려준다. 만료됐으면 지우고 null. */
     load() {
@@ -82,11 +92,20 @@ export function createQrKeySession({ storage, now = () => Date.now(), idleMs = Q
       write(rec);
       return rec;
     },
+    /** 지워질 시각: 미사용 기한과 최대 보관 기한 중 이른 쪽. */
+    expiresAt(rec) {
+      return Math.min(rec.lastUsedAt + idleMs, rec.receivedAt + maxMs);
+    },
+    /** 쓰는 중이어도 지워지는 시각(받은 시각 + 최대 보관 시간). 없으면 0. */
+    hardExpiresAt() {
+      const rec = read();
+      return rec ? rec.receivedAt + maxMs : 0;
+    },
     /** 만료까지 남은 밀리초(없으면 0). */
     remainingMs(at = now()) {
       const rec = read();
       if (!rec) return 0;
-      return Math.max(0, rec.lastUsedAt + idleMs - at);
+      return Math.max(0, session.expiresAt(rec) - at);
     }
   };
   return session;

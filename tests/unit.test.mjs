@@ -1102,6 +1102,34 @@ test("QR key session stores only in the given storage and expires after idle tim
   assert.equal(session.remainingMs(), 0);
 });
 
+test("QR key session removes the key 3 hours after receiving it even while in use", () => {
+  let clock = 1_000_000;
+  const storage = makeFakeStorage();
+  const session = createQrKeySession({ storage, now: () => clock });
+  session.save({ baseUrl: "https://api.example.com", apiKey: "sk-test" });
+  assert.equal(session.hardExpiresAt(), 1_000_000 + 3 * 60 * 60 * 1000);
+
+  // 10분마다 계속 써도 받은 지 3시간이 되기 전까지만 산다
+  for (let i = 0; i < 17; i += 1) {
+    clock += 10 * 60 * 1000;
+    assert.equal(session.touch().apiKey, "sk-test");
+  }
+  // 2시간 50분 시점: 미사용 기한(30분 뒤)보다 최대 보관 기한(10분 뒤)이 먼저 온다
+  assert.equal(session.remainingMs(), 10 * 60 * 1000);
+
+  clock += 10 * 60 * 1000;
+  assert.equal(session.touch(), null);
+  assert.equal(storage.map.size, 0);
+});
+
+test("QR key session treats an old record without receivedAt as expired", () => {
+  const storage = makeFakeStorage();
+  storage.setItem(QR_KEY_SESSION_STORAGE, JSON.stringify({ baseUrl: "https://api.example.com", apiKey: "sk-test", lastUsedAt: 1_800_000_000_000 }));
+  const session = createQrKeySession({ storage, now: () => 1_800_000_000_000 });
+  assert.equal(session.load(), null);
+  assert.equal(storage.map.size, 0);
+});
+
 test("QR key session clear() removes the key immediately and tolerates broken records", () => {
   const storage = makeFakeStorage();
   const session = createQrKeySession({ storage, now: () => 5 });
