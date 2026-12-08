@@ -9,7 +9,9 @@ import {
   callGeminiWithFallback,
   extractGeminiText,
   geminiModelCandidates,
+  isLowerTierGeminiModel,
   pickGeminiModels,
+  prepareGeminiAudio,
   prepareInlineAudio,
   runGeminiDiagnostics
 } from "../src/provider-gemini.js";
@@ -82,9 +84,18 @@ test("pickGeminiModels puts the auto models first, then newer versions, and drop
   assert.deepEqual(picked, ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-4-neon", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"]);
 });
 
-test("geminiModelCandidates: auto is Hydrogen then 3.8 Flash only; a chosen model is used alone", () => {
-  assert.deepEqual(geminiModelCandidates({}), ["gemini-4-hydrogen", "gemini-3.8-flash"]);
-  assert.deepEqual(geminiModelCandidates({ selectedModel: "auto", syncedModels: ["gemini-3.5-flash-lite"] }), ["gemini-4-hydrogen", "gemini-3.8-flash"]);
+test("geminiModelCandidates: auto steps down Hydrogen → 3.8 → 3.6 → 3 Flash, skipping models the key lacks; a chosen model is used alone", () => {
+  const chain = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash"];
+  assert.deepEqual(geminiModelCandidates({}), chain);
+  // 키의 목록에 자동 모델이 하나도 없으면(목록이 이상하면) 그대로 다 시도한다.
+  assert.deepEqual(geminiModelCandidates({ selectedModel: "auto", syncedModels: ["gemini-3.5-flash-lite"] }), chain);
+  assert.deepEqual(
+    geminiModelCandidates({ selectedModel: "auto", syncedModels: ["gemini-3-flash", "gemini-4-hydrogen", "gemini-3.8-flash"] }),
+    ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3-flash"]
+  );
+  assert.equal(isLowerTierGeminiModel("gemini-3.8-flash"), false);
+  assert.equal(isLowerTierGeminiModel("gemini-3.6-flash"), true);
+  assert.equal(isLowerTierGeminiModel("gemini-4-neon"), false);
   assert.deepEqual(geminiModelCandidates({ selectedModel: "gemini-4-neon" }), ["gemini-4-neon"]);
   assert.deepEqual(geminiModelCandidates({ selectedModel: "__custom__", customModel: "models/x" }), ["x"]);
   assert.throws(() => geminiModelCandidates({ selectedModel: "__custom__", customModel: " " }));
@@ -104,6 +115,7 @@ test("callGeminiWithFallback moves on after 404/429/5xx and stops on key errors"
     models: ["m1", "m2", "m3"],
     prompt: "p",
     onModelUsed: (m) => used.push(m),
+    retryDelaysMs: [],
     fetchImpl
   });
   assert.deepEqual(res, { modelId: "m3", text: '{"ok":true}' });
@@ -121,10 +133,116 @@ test("callGeminiWithFallback moves on after 404/429/5xx and stops on key errors"
 
   const allBusy = async () => jsonResponse(503, { error: { message: "overloaded" } });
   await assert.rejects(
-    callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2"], prompt: "p", fetchImpl: allBusy }),
-    /모두 실패/
+    callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2"], prompt: "p", retryDelaysMs: [], fetchImpl: allBusy }),
+    /모두 실패[\s\S]*m1: HTTP 503 · overloaded/
   );
   await assert.rejects(callGeminiWithFallback({ apiKey: "", models: ["m1"], prompt: "p", fetchImpl: allBusy }), /키를 먼저/);
+});
+
+test("callGeminiWithFallback waits and retries the same model when busy, honoring server hints", async () => {
+  // 503 두 번 뒤 성공: 같은 모델로 2초·6초 기다렸다 다시 보낸다.
+  let n = 0;
+  const slept = [];
+  const flaky = async () => (++n <= 2 ? jsonResponse(503, { error: { message: "The model is overloaded." } }) : textReply("ok"));
+  const res = await callGeminiWithFallback({
+    apiKey: "k",
+    models: ["m1", "m2"],
+    prompt: "p",
+    json: false,
+    sleepImpl: async (ms) => slept.push(ms),
+    fetchImpl: flaky
+  });
+  assert.deepEqual(res, { modelId: "m1", text: "ok" });
+  assert.deepEqual(slept, [2000, 6000]);
+
+  // 첫 모델은 3번, 예비 모델은 1번만 다시 보낸다.
+  slept.length = 0;
+  const tried = [];
+  const allBusy = async (url) => {
+    tried.push(url.match(/models\/([^:]+):/)[1]);
+    return jsonResponse(503, { error: { message: "busy" } });
+  };
+  await assert.rejects(
+    callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2", "m3"], prompt: "p", sleepImpl: async (ms) => slept.push(ms), fetchImpl: allBusy }),
+    /모두 실패/
+  );
+  assert.deepEqual(tried, ["m1", "m1", "m1", "m1", "m2", "m2", "m3", "m3"]);
+  assert.deepEqual(slept, [2000, 6000, 15000, 2000, 2000]);
+
+  // Retry-After 헤더가 더 길면 그만큼 기다린다.
+  slept.length = 0;
+  let k = 0;
+  const hinted = async () =>
+    ++k === 1
+      ? new Response(JSON.stringify({ error: { message: "busy" } }), { status: 503, headers: { "Retry-After": "10" } })
+      : textReply("ok");
+  await callGeminiWithFallback({ apiKey: "k", models: ["m1"], prompt: "p", json: false, sleepImpl: async (ms) => slept.push(ms), fetchImpl: hinted });
+  assert.deepEqual(slept, [10000]);
+
+  // 30초 넘게 기다리라는 429(일일 한도 등)는 기다리지 않고 다음 모델로 넘어간다.
+  slept.length = 0;
+  const quota = async (url) =>
+    url.includes("/models/m1:")
+      ? jsonResponse(429, { error: { message: "quota", details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "60s" }] } })
+      : textReply("ok");
+  const q = await callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2"], prompt: "p", json: false, sleepImpl: async (ms) => slept.push(ms), fetchImpl: quota });
+  assert.equal(q.modelId, "m2");
+  assert.deepEqual(slept, []);
+
+  // 기다리는 중 취소하면 바로 멈춘다.
+  const ctrl = new AbortController();
+  ctrl.abort();
+  await assert.rejects(
+    callGeminiWithFallback({ apiKey: "k", models: ["m1"], prompt: "p", signal: ctrl.signal, fetchImpl: async () => jsonResponse(503, {}) }),
+    (err) => err.name === "AbortError"
+  );
+});
+
+test("buildGeminiRequest refers to an uploaded file by its URI", () => {
+  const body = buildGeminiRequest({ prompt: "자료", audio: { mimeType: "audio/webm", fileUri: "https://x/files/abc" }, json: false });
+  assert.deepEqual(body.contents[0].parts[1], { fileData: { mimeType: "audio/webm", fileUri: "https://x/files/abc" } });
+});
+
+test("prepareGeminiAudio uploads via Files API, waits until ACTIVE, and deletes afterwards", async () => {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push(`${init.method || "GET"} ${url}`);
+    if (url.endsWith("/upload/v1beta/files")) {
+      assert.equal(init.headers["X-Goog-Upload-Command"], "start");
+      assert.equal(init.headers["X-Goog-Upload-Header-Content-Type"], "audio/webm");
+      return new Response("{}", { status: 200, headers: { "X-Goog-Upload-URL": "https://upload.example/session1" } });
+    }
+    if (url === "https://upload.example/session1") {
+      return jsonResponse(200, { file: { name: "files/abc", uri: "https://g/files/abc", mimeType: "audio/webm", state: "PROCESSING" } });
+    }
+    if (init.method === "DELETE") return jsonResponse(200, {});
+    return jsonResponse(200, { name: "files/abc", uri: "https://g/files/abc", mimeType: "audio/webm", state: "ACTIVE" });
+  };
+  const blob = new Blob([new Uint8Array(4096)], { type: "audio/webm;codecs=opus" });
+  const { audio, cleanup } = await prepareGeminiAudio({ apiKey: "k", blob, sleepImpl: async () => {}, fetchImpl });
+  assert.deepEqual(audio, { mimeType: "audio/webm", fileUri: "https://g/files/abc" });
+  await cleanup();
+  assert.deepEqual(calls, [
+    "POST https://generativelanguage.googleapis.com/upload/v1beta/files",
+    "POST https://upload.example/session1",
+    "GET https://generativelanguage.googleapis.com/v1beta/files/abc",
+    "DELETE https://generativelanguage.googleapis.com/v1beta/files/abc"
+  ]);
+});
+
+test("prepareGeminiAudio falls back to inline when the upload URL cannot be read, but stops on a bad key", async () => {
+  const logs = [];
+  const noHeader = async () => new Response("{}", { status: 200 });
+  // 큰 녹음이라 인라인 준비가 크기 한도로 거절되는 것으로 인라인 경로에 들어갔음을 확인한다.
+  const big = { size: 15 * 1024 * 1024, type: "audio/webm" };
+  await assert.rejects(
+    prepareGeminiAudio({ apiKey: "k", blob: big, onLog: (m) => logs.push(m), fetchImpl: noHeader }),
+    (err) => err.isTooLarge === true
+  );
+  assert.match(logs[0], /Files API 업로드 실패/);
+
+  const badKey = async () => jsonResponse(400, { error: { message: "API key not valid.", details: [{ reason: "API_KEY_INVALID" }] } });
+  await assert.rejects(prepareGeminiAudio({ apiKey: "bad", blob: big, fetchImpl: badKey }), /Gemini 키가 올바르지 않습니다/);
 });
 
 test("prepareInlineAudio refuses empty and oversized recordings", async () => {

@@ -1,4 +1,4 @@
-import { DRAFT_CHAR_LIMIT, GATEWAY_MODEL_CATALOG, GEMINI_AUTO_MODELS, GEMINI_BACKUP_MODEL, GEMINI_DEFAULT_MODEL } from "./constants.js";
+import { DRAFT_CHAR_LIMIT, GATEWAY_MODEL_CATALOG, GEMINI_AUTO_CHAIN_TEXT, GEMINI_AUTO_MODELS, GEMINI_DEFAULT_MODEL } from "./constants.js";
 import { formatSeconds } from "./metrics.js";
 import { escapeHtml, formatBytes, nowTimeStr } from "./utils.js";
 
@@ -341,7 +341,7 @@ export function renderModelSelectOptions(el, syncedModels = [], provider = "open
   const autoOpt = document.createElement("option");
   autoOpt.value = "auto";
   autoOpt.textContent = provider === "gemini"
-    ? `자동: ${GEMINI_DEFAULT_MODEL} (붐비면 ${GEMINI_BACKUP_MODEL})`
+    ? `자동: ${GEMINI_DEFAULT_MODEL} (붐비면 ${GEMINI_AUTO_CHAIN_TEXT})`
     : "자동 (가볍고 빠른 모델 우선)";
   el.modelSelect.appendChild(autoOpt);
 

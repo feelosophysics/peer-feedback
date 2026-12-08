@@ -1,7 +1,7 @@
 // 화면 흐름: 처음(home) → 녹음 중(recording) → 대본(review) → 결과(result)
 // - 녹음은 보관함(recordings.js)에 한 파일로 남기고, Gemini 키가 있으면 그 녹음을 보내 화자 라벨 대본을 받는다.
 // - 대본은 붙여넣은 화자 라벨 대본과 같은 경로로 돌아보기를 계산하고, 초안은 대본(글)으로 만든다.
-import { GEMINI_BACKUP_MODEL, GEMINI_DEFAULT_BASE_URL, GEMINI_DEFAULT_MODEL } from "./constants.js";
+import { GEMINI_AUTO_CHAIN_TEXT, GEMINI_DEFAULT_BASE_URL, GEMINI_DEFAULT_MODEL } from "./constants.js";
 import { formatLabeledLine, parseLabeledTranscript } from "./transcript.js";
 import { formatBytes, formatDuration, formatMMSS, generateId, isGeminiBaseUrl, normalizeGatewayBaseUrl, parseModelJson, sanitizeDraftText } from "./utils.js";
 import { buildFullAnalysisPrompt, buildRefinePrompt, buildWebLlmPrompt, parseChecklistItems } from "./prompts.js";
@@ -37,7 +37,7 @@ import {
 } from "./storage.js";
 import { MISSIONS, findMission } from "./missions.js";
 import { checkLocalProxyHealth, fetchAvailableModels, isHostedHttpsOrigin, resetGatewayFeatureCache } from "./provider-openai.js";
-import { listGeminiModels } from "./provider-gemini.js";
+import { isLowerTierGeminiModel, listGeminiModels } from "./provider-gemini.js";
 import { canTranscribeAudio, generateJson, providerOf, runDiagnostics, transcribeRecording } from "./llm.js";
 import { createRecordingStore } from "./recordings.js";
 import { createRecorder } from "./recorder.js";
@@ -82,6 +82,7 @@ const state = {
   totalActiveSeconds: 0,
   currentRec: null, // 이번 대화의 녹음 { recId, startedAt, mime, size, durationSec }
   transcriptSource: "", // speech | gemini | paste
+  transcriptModel: "", // Gemini 대본을 받아적은 모델
   speechBackupText: "", // Gemini 대본으로 바꾸기 전의 Chrome 받아적기 대본
   labeled: null, // 화자 라벨 대본을 알아봤을 때: { parsed, roles }
   finalResult: null,
@@ -273,7 +274,7 @@ async function syncModels(silent = false) {
 function describeModelList(models) {
   if (!models.length) return "이 키로 쓸 수 있는 모델을 찾지 못했어요. 자동 설정은 그대로 씁니다.";
   return selectedProvider() === "gemini"
-    ? `이 키로 쓸 수 있는 모델 ${models.length}개 · 자동은 ${GEMINI_DEFAULT_MODEL}, 붐비면 ${GEMINI_BACKUP_MODEL}`
+    ? `이 키로 쓸 수 있는 모델 ${models.length}개 · 자동은 ${GEMINI_DEFAULT_MODEL}, 붐비면 ${GEMINI_AUTO_CHAIN_TEXT}`
     : `모델 ${models.length}개 확인됨 · 자동은 ${models[0]}부터 씁니다.`;
 }
 
@@ -497,8 +498,12 @@ async function transcribeCurrentRecording() {
       if (current && state.transcriptSource !== "gemini") state.speechBackupText = current;
       el.liveTranscriptTextarea.value = text;
       state.transcriptSource = "gemini";
+      state.transcriptModel = modelId;
       const parsed = refreshLabeledTranscript({ rewrite: true });
       persistTranscriptBackupNow();
+      if (isLowerTierGeminiModel(modelId)) {
+        log(`앞 모델들이 붐벼 예비 모델 ${modelId}로 받아적었어요. 화자 구분이 덜 정확할 수 있으니 대본을 한 번 살펴봐 주세요.`, "warn");
+      }
       log(
         parsed
           ? `Gemini 받아적기 완료 (${modelId} · 화자 ${parsed.speakers.length}명 · ${parsed.entries.length}줄)`
@@ -528,7 +533,11 @@ function persistTranscriptBackupNow() {
 
 /** 대본 출처 표시, 받아적기 안내, Chrome 대본으로 되돌리기 안내를 지금 상태에 맞춘다. */
 function syncTranscriptMeta() {
-  const label = SOURCE_LABEL[state.transcriptSource];
+  let label = SOURCE_LABEL[state.transcriptSource];
+  // Gemini 대본이면 받아적은 모델도 배지에 보인다(예비 모델이면 표시).
+  if (state.transcriptSource === "gemini" && state.transcriptModel) {
+    label += ` · ${state.transcriptModel}${isLowerTierGeminiModel(state.transcriptModel) ? " (예비)" : ""}`;
+  }
   el.transcriptSourceBadge.textContent = label || "";
   el.transcriptSourceBadge.classList.toggle("hidden", !label);
   el.speechBackupNote.classList.toggle("hidden", !(state.transcriptSource === "gemini" && state.speechBackupText));

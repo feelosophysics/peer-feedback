@@ -3,7 +3,7 @@
 // - 그 밖의 OpenAI 호환 주소(학습장 게이트웨이 등): 글만 보낸다.
 import { buildAudioTranscriptPrompt } from "./prompts.js";
 import { isGeminiBaseUrl } from "./utils.js";
-import { callGeminiWithFallback, geminiModelCandidates, prepareInlineAudio, runGeminiDiagnostics } from "./provider-gemini.js";
+import { callGeminiWithFallback, geminiModelCandidates, prepareGeminiAudio, runGeminiDiagnostics } from "./provider-gemini.js";
 import { callLLMWithFallback, runGatewayDiagnostics } from "./provider-openai.js";
 
 /** "gemini" | "openai" | "none" */
@@ -51,18 +51,23 @@ export async function generateJson({ config, prompt, signal, onLog, onModelUsed 
 /** 녹음을 Gemini에 보내 "[mm:ss] 화자1: 발언" 형식의 대본을 받는다. */
 export async function transcribeRecording({ config, blob, memo = "", mission = null, signal, onLog, onModelUsed }) {
   if (!canTranscribeAudio(config)) throw new Error("녹음 받아적기는 Gemini 키로만 할 수 있습니다.");
-  const audio = await prepareInlineAudio(blob);
-  const { text, modelId } = await callGeminiWithFallback({
-    apiKey: config.apiKey,
-    models: geminiModelCandidates(config),
-    prompt: buildAudioTranscriptPrompt({ memo, mission }),
-    audio,
-    json: false,
-    signal,
-    onLog,
-    onModelUsed
-  });
-  return { modelId, text: cleanTranscriptText(text) };
+  const { audio, cleanup } = await prepareGeminiAudio({ apiKey: config.apiKey, blob, signal, onLog });
+  try {
+    const { text, modelId } = await callGeminiWithFallback({
+      apiKey: config.apiKey,
+      models: geminiModelCandidates(config),
+      prompt: buildAudioTranscriptPrompt({ memo, mission }),
+      audio,
+      json: false,
+      signal,
+      onLog,
+      onModelUsed
+    });
+    return { modelId, text: cleanTranscriptText(text) };
+  } finally {
+    // 받아적기에 성공하든 실패하든 올린 녹음은 바로 지운다.
+    await cleanup();
+  }
 }
 
 /** 모델이 대본을 코드 블록으로 감싸 보내도 대본만 남긴다. */

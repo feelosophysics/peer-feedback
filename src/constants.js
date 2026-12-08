@@ -17,10 +17,12 @@ export const AUDIO_BITRATE_BPS = 24000; // 24kbps 말소리 녹음 (1시간 약 
 export const GEMINI_INLINE_LIMIT_BYTES = 13 * 1024 * 1024;
 export const GEMINI_HOST = "generativelanguage.googleapis.com";
 export const GEMINI_DEFAULT_BASE_URL = `https://${GEMINI_HOST}`;
-// 자동: 기본 모델을 쓰고, 붐비거나(429·5xx) 없을 때만 비슷한 체급의 예비 모델로 한 번 넘긴다.
+// 자동: 기본 모델을 쓰고, 붐비거나(429·5xx) 없을 때만 예비 모델로 넘긴다.
 export const GEMINI_DEFAULT_MODEL = "gemini-4-hydrogen";
 export const GEMINI_BACKUP_MODEL = "gemini-3.8-flash";
-export const GEMINI_AUTO_MODELS = [GEMINI_DEFAULT_MODEL, GEMINI_BACKUP_MODEL];
+// 그래도 안 되면 낮은 체급까지 차례로 내려간다(3.6 flash부터는 화자 구분이 덜 정확할 수 있음).
+export const GEMINI_AUTO_MODELS = [GEMINI_DEFAULT_MODEL, GEMINI_BACKUP_MODEL, "gemini-3.6-flash", "gemini-3-flash"];
+export const GEMINI_AUTO_CHAIN_TEXT = GEMINI_AUTO_MODELS.slice(1).join(" → ");
 
 // OpenAI 호환 게이트웨이 기본 CHAT 모델 카탈로그 (구형 2.5 이하 및 비-CHAT 제외)
 export const GATEWAY_MODEL_CATALOG = [
