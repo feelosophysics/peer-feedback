@@ -621,7 +621,7 @@ test("resolveUtterances turns model line ranges into countable chunks and fills 
 
   // 대본 줄이 없으면(음성만) 받아적기 text 길이를 쓴다
   const audioOnly = resolveUtterances([{ text: "안녕 하세요", speaker: "reviewer", relation: "off-topic" }], []);
-  assert.deepEqual(audioOnly, [{ speaker: "평가자", isQuestion: false, relation: "잡담", chars: 5, t: null, firstLine: null }]);
+  assert.deepEqual(audioOnly, [{ speaker: "평가자", isQuestion: false, followUp: false, relation: "잡담", chars: 5, t: null, firstLine: null }]);
 
   // 모델이 아무것도 표시하지 않으면 전부 불명 한 묶음
   const unmarked = resolveUtterances(undefined, ["가", "나"], [null, null]);

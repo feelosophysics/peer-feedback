@@ -7,7 +7,8 @@ import {
   STORE_KEPT_AUDIO,
   TRANSCRIPT_BACKUP_STORAGE,
   WEB_SPEECH_PREF_STORAGE,
-  MISSION_PREF_STORAGE
+  MISSION_PREF_STORAGE,
+  MY_ROLE_PREF_STORAGE
 } from "./constants.js";
 import { extractGatewayUrlParam, normalizeGatewayBaseUrl } from "./utils.js";
 
@@ -278,6 +279,23 @@ export function saveMissionPref(missionId) {
   try {
     if (missionId) localStorage.setItem(MISSION_PREF_STORAGE, missionId);
     else localStorage.removeItem(MISSION_PREF_STORAGE);
+  } catch {
+    // 저장소를 못 쓰면 이번 탭에서만 적용
+  }
+}
+
+/** 대화 돌아보기의 '나는' 역할. 고른 적이 없으면 평가자. */
+export function loadMyRolePref() {
+  try {
+    return localStorage.getItem(MY_ROLE_PREF_STORAGE) === "피평가자" ? "피평가자" : "평가자";
+  } catch {
+    return "평가자";
+  }
+}
+
+export function saveMyRolePref(role) {
+  try {
+    localStorage.setItem(MY_ROLE_PREF_STORAGE, role === "피평가자" ? "피평가자" : "평가자");
   } catch {
     // 저장소를 못 쓰면 이번 탭에서만 적용
   }

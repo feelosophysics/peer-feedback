@@ -79,19 +79,25 @@ test("pickGeminiModels puts the auto models first, then newer versions, and drop
     { name: "models/gemini-4-live-translate", supportedGenerationMethods: gen },
     { name: "models/gemini-3.5-transcribe", supportedGenerationMethods: gen },
     { name: "models/gemini-3.1-flash-tts-preview", supportedGenerationMethods: gen },
-    { name: "models/gemini-embedding-001", supportedGenerationMethods: ["embedContent"] }
+    { name: "models/gemini-embedding-001", supportedGenerationMethods: ["embedContent"] },
+    { name: "models/gemini-nano-banana-2.1", supportedGenerationMethods: gen },
+    { name: "models/gemini-3.1-flash-image", supportedGenerationMethods: gen },
+    { name: "models/gemini-omni-1.2-flash", supportedGenerationMethods: gen },
+    { name: "models/gemini-robotics-er-2-preview", supportedGenerationMethods: gen },
+    { name: "models/gemini-decision-1", supportedGenerationMethods: gen },
+    { name: "models/gemini-3.8-live-extended-thinking", supportedGenerationMethods: gen }
   ]);
   assert.deepEqual(picked, ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-4-neon", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"]);
 });
 
 test("geminiModelCandidates: auto steps down Hydrogen → 3.8 → 3.6 → 3 Flash, skipping models the key lacks; a chosen model is used alone", () => {
-  const chain = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash"];
+  const chain = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview"];
   assert.deepEqual(geminiModelCandidates({}), chain);
   // 키의 목록에 자동 모델이 하나도 없으면(목록이 이상하면) 그대로 다 시도한다.
   assert.deepEqual(geminiModelCandidates({ selectedModel: "auto", syncedModels: ["gemini-3.5-flash-lite"] }), chain);
   assert.deepEqual(
-    geminiModelCandidates({ selectedModel: "auto", syncedModels: ["gemini-3-flash", "gemini-4-hydrogen", "gemini-3.8-flash"] }),
-    ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3-flash"]
+    geminiModelCandidates({ selectedModel: "auto", syncedModels: ["gemini-3-flash-preview", "gemini-4-hydrogen", "gemini-3.8-flash"] }),
+    ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3-flash-preview"]
   );
   assert.equal(isLowerTierGeminiModel("gemini-3.8-flash"), false);
   assert.equal(isLowerTierGeminiModel("gemini-3.6-flash"), true);

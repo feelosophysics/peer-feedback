@@ -751,7 +751,7 @@ canvas#waveformCanvas {
   font-style: italic;
 }
 
-.rel-mission { background: #dbeafe; color: #1e3a8a; }
+.rel-mission { background: #dcfce7; color: #14532d; }
 .rel-explore { background: #ede9fe; color: #5b21b6; }
 .rel-chat { background: #fef3c7; color: #92400e; }
 
@@ -824,13 +824,186 @@ canvas#waveformCanvas {
   display: inline-block;
 }
 
-.share-seg.sp-reviewer, .legend-swatch.sp-reviewer, .timeline-seg.sp-reviewer { background: #3b82f6; }
-.share-seg.sp-reviewee, .legend-swatch.sp-reviewee, .timeline-seg.sp-reviewee { background: #10b981; }
-.share-seg.sp-unknown, .legend-swatch.sp-unknown, .timeline-seg.sp-unknown { background: #cbd5e1; }
-.share-seg.rel-mission, .legend-swatch.rel-mission, .timeline-seg.rel-mission { background: #2563eb; }
-.share-seg.rel-explore, .legend-swatch.rel-explore, .timeline-seg.rel-explore { background: #8b5cf6; }
-.share-seg.rel-chat, .legend-swatch.rel-chat, .timeline-seg.rel-chat { background: #f59e0b; }
-.timeline-seg.rel-none { background: #e5e7eb; }
+/* 역할: 파랑·주황, 대화 성격: 초록·보라·노랑 (색약 구분 검증 통과, 늘 글자 범례와 함께 씀) */
+:root {
+  --role-reviewer: #257de0;
+  --role-reviewee: #f47230;
+  --role-other: #b8c0cc;
+  --rel-mission: #008a17;
+  --rel-explore: #6a4ce2;
+  --rel-chat: #f2a600;
+}
+.share-seg.sp-reviewer, .legend-swatch.sp-reviewer, .timeline-seg.sp-reviewer, .cmap-seg.sp-reviewer, .cmap-dot.sp-reviewer { background: var(--role-reviewer); }
+.share-seg.sp-reviewee, .legend-swatch.sp-reviewee, .timeline-seg.sp-reviewee, .cmap-seg.sp-reviewee, .cmap-dot.sp-reviewee { background: var(--role-reviewee); }
+.share-seg.sp-unknown, .legend-swatch.sp-unknown, .timeline-seg.sp-unknown, .cmap-seg.sp-unknown, .cmap-dot.sp-unknown { background: var(--role-other); }
+.share-seg.rel-mission, .legend-swatch.rel-mission, .timeline-seg.rel-mission, .cmap-seg.rel-mission { background: var(--rel-mission); }
+.share-seg.rel-explore, .legend-swatch.rel-explore, .timeline-seg.rel-explore, .cmap-seg.rel-explore { background: var(--rel-explore); }
+.share-seg.rel-chat, .legend-swatch.rel-chat, .timeline-seg.rel-chat, .cmap-seg.rel-chat { background: var(--rel-chat); }
+.timeline-seg.rel-none, .cmap-seg.rel-none { background: #e5e7eb; }
+/* 비중 막대 조각 사이 2px 틈 */
+.share-seg + .share-seg { border-left: 2px solid var(--surface); }
+
+/* ── 대화 지도 ── */
+.cmap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.cmap-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cmap-label {
+  flex: 0 0 56px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-align: right;
+}
+.cmap-label-sm { font-weight: 500; color: var(--text-subtle); }
+.cmap-track {
+  position: relative;
+  flex: 1;
+  height: 18px;
+  border-radius: 4px;
+  background: var(--surface-alt);
+}
+.cmap-seg {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  border-radius: 3px;
+}
+.cmap-dot {
+  position: absolute;
+  top: -4px;
+  width: 9px;
+  height: 9px;
+  margin-left: -4.5px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+.cmap-dot.is-follow {
+  width: 11px;
+  height: 11px;
+  margin-left: -5.5px;
+  top: -5px;
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--text-muted);
+}
+.cmap-arc-track, .cmap-pin-track, .cmap-axis-track { background: transparent; }
+.cmap-arc-track { height: 24px; }
+.cmap-arc-track svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.cmap-arc { fill: none; stroke-width: 2; stroke: var(--text-muted); }
+.cmap-arc.sp-reviewer { stroke: var(--role-reviewer); }
+.cmap-arc.sp-reviewee { stroke: var(--role-reviewee); }
+.cmap-rel-track { height: 8px; }
+.cmap-rel-track .cmap-seg { top: 0; bottom: 0; border-radius: 0; }
+.cmap-pin-track { height: 24px; }
+.cmap-pin {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  min-width: 24px;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.82rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.cmap-pin.is-missed { border-color: var(--warn); background: var(--warn-soft); }
+.cmap-pin.is-good { border-color: var(--success); background: var(--success-soft); }
+.cmap-pin:hover, .cmap-pin:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.cmap-axis-track {
+  height: auto;
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.72rem;
+  color: var(--text-subtle);
+}
+.cmap-legend { margin-top: 2px; padding-left: 64px; }
+.legend-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text-muted); display: inline-block; }
+.legend-arc { width: 16px; height: 8px; border: 2px solid var(--text-muted); border-bottom: none; border-radius: 8px 8px 0 0; display: inline-block; }
+.legend-arc.sp-reviewer { border-color: var(--role-reviewer); }
+.legend-arc.sp-reviewee { border-color: var(--role-reviewee); }
+.legend-pin { width: 14px; height: 14px; border-radius: 7px; border: 1px solid var(--warn); background: var(--warn-soft); display: inline-block; }
+
+/* ── 나는 평가자/피평가자 ── */
+.myrole-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-alt);
+}
+.myrole-label { font-size: 0.8rem; color: var(--text-muted); padding: 0 6px 0 8px; }
+.myrole-btn {
+  border: none;
+  background: transparent;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.myrole-btn.is-active { background: var(--surface); color: var(--text); font-weight: 700; box-shadow: 0 1px 2px rgba(17, 24, 39, 0.12); }
+
+/* ── 다음엔 이것 하나 ── */
+.next-step {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--primary-soft);
+  border: 1px solid #bfdbfe;
+}
+.next-step-label { font-size: 0.76rem; color: var(--primary); font-weight: 600; }
+.next-step-text { font-size: 0.98rem; }
+
+/* ── 다시 볼 장면 ── */
+.scene-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.scene-card {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--border-strong);
+  background: var(--surface);
+}
+.scene-card.is-missed { border-left-color: var(--warn); }
+.scene-card.is-good { border-left-color: var(--success); }
+.scene-card:focus { outline: 2px solid var(--primary); outline-offset: 2px; }
+.scene-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.scene-num { font-weight: 700; }
+.scene-kind { font-size: 0.76rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+.scene-kind.is-missed { background: var(--warn-soft); color: #92400e; }
+.scene-kind.is-good { background: var(--success-soft); color: #065f46; }
+.scene-quote { margin: 6px 0 4px; padding-left: 10px; border-left: 2px solid var(--border); color: var(--text-muted); font-size: 0.88rem; }
+.scene-note { margin: 0; font-size: 0.88rem; }
+.scene-suggestion { margin: 4px 0 0; font-size: 0.88rem; }
+.scene-suggestion strong { color: var(--primary); margin-right: 4px; }
+
+.refl-more > summary { cursor: pointer; font-size: 0.84rem; color: var(--text-muted); }
+.refl-more[open] > summary { margin-bottom: 10px; }
+.refl-more > .refl-block + .refl-block { margin-top: 12px; }
 
 .refl-stats {
   display: grid;

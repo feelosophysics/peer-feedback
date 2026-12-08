@@ -1,5 +1,6 @@
 import { DRAFT_CHAR_LIMIT, GATEWAY_MODEL_CATALOG, GEMINI_AUTO_CHAIN_TEXT, GEMINI_AUTO_MODELS, GEMINI_DEFAULT_MODEL } from "./constants.js";
 import { formatSeconds } from "./metrics.js";
+import { renderConversationMap, renderMyRoleToggle, renderSceneCards } from "./reflection-view.js";
 import { escapeHtml, formatBytes, nowTimeStr } from "./utils.js";
 
 /** 화면의 id 달린 요소를 모두 { id: element }로 모은다. */
@@ -24,8 +25,13 @@ const PROVIDER_CHIP = {
 };
 
 /** 머리글의 연결 칩. provider: gemini | openai | none, problem: 문제 설명(있으면 경고색) */
-export function renderConnectionChip(el, { provider, problem = "" }) {
-  const chip = PROVIDER_CHIP[provider] || PROVIDER_CHIP.none;
+export function renderConnectionChip(el, { provider, problem = "", check = "" }) {
+  let chip = PROVIDER_CHIP[provider] || PROVIDER_CHIP.none;
+  // Gemini는 키가 있다는 것과 실제로 확인된 것을 구분해 보인다.
+  if (provider === "gemini" && check !== "ok") {
+    if (check === "fail") problem = problem || "Gemini 확인 실패 · 연결 설정";
+    else chip = { text: "Gemini 키 · 확인 전", cls: "conn-chip" };
+  }
   el.connectionChip.textContent = problem || chip.text;
   el.connectionChip.className = problem ? "conn-chip warn" : chip.cls;
 }
@@ -145,53 +151,50 @@ export function renderLabeledPanel(el, view, handlers = {}) {
   }
 
   el.labeledReport.innerHTML = "";
+
+  // 대화 지도(발언 구간·질문 점)와 발언 비중 막대를 먼저 보이고, 글로 된 수치는 접어 둔다.
+  const tl = metrics.timeline;
+  if (tl && tl.segments.length > 0) {
+    const block = makeEl("div", "refl-block");
+    const head = makeEl("div", "refl-head");
+    head.appendChild(makeEl("span", "refl-title", "대화 지도"));
+    head.appendChild(makeEl("span", "help-text", "막대: 말한 구간 · 점: 질문(물음표) · 꼬리질문 사슬과 다시 볼 장면은 초안을 만들면 나와요"));
+    block.appendChild(head);
+    block.appendChild(renderConversationMap({ timeline: tl }));
+    el.labeledReport.appendChild(block);
+  }
+  el.labeledReport.appendChild(
+    makeShareBar(
+      `발언 비중 (${metrics.basis === "time" ? "시간 기준" : "글자 수 기준"})`,
+      parsed.speakers.map((label) => ({
+        label: `${label} · ${roles[label] || "그 외"}`,
+        share: metrics.balance.share[label] || 0,
+        cls: ROLE_CLASS[roles[label]] || "sp-unknown"
+      }))
+    )
+  );
+
+  const more = makeEl("details", "refl-more");
+  more.appendChild(makeEl("summary", "", "자세한 수치"));
   for (const group of report) {
+    const rows = group.rows.filter((row) => !row.unavailable);
+    if (rows.length === 0) continue;
     const block = makeEl("div", "refl-block");
     block.appendChild(makeEl("div", "refl-head")).appendChild(makeEl("span", "refl-title", group.title));
     const list = makeEl("div", "metric-rows");
-    for (const row of group.rows) {
-      const item = makeEl("div", `metric-row${row.unavailable ? " metric-unavailable" : ""}`);
+    for (const row of rows) {
+      const item = makeEl("div", "metric-row");
       item.appendChild(makeEl("span", "metric-name", row.name));
       item.appendChild(makeEl("strong", "metric-value", row.value));
       if (row.note) item.appendChild(makeEl("span", "help-text metric-note", row.note));
       list.appendChild(item);
     }
     block.appendChild(list);
-    el.labeledReport.appendChild(block);
+    more.appendChild(block);
   }
-
-  const tl = metrics.timeline;
-  if (tl && tl.segments.length > 0) {
-    const block = makeEl("div", "refl-block");
-    const head = makeEl("div", "refl-head");
-    head.appendChild(makeEl("span", "refl-title", tl.basis === "time" ? "시간 흐름" : "발언 순서 흐름"));
-    head.appendChild(
-      makeEl(
-        "span",
-        "help-text",
-        tl.basis === "time"
-          ? `${formatSeconds(tl.startSec)}–${formatSeconds(tl.startSec + tl.durationSec)} · 색: 평가자 / 피평가자 / 그 외`
-          : "시각 정보가 없어 글자 수 비례로 그렸습니다 · 색: 평가자 / 피평가자 / 그 외"
-      )
-    );
-    block.appendChild(head);
-    const strip = makeEl("div", "timeline-strip lane-speaker");
-    const merged = [];
-    for (const seg of tl.segments) {
-      const last = merged[merged.length - 1];
-      if (last && last.label === seg.speaker) last.width = seg.start + seg.width - last.start;
-      else merged.push({ label: seg.speaker, start: seg.start, width: seg.width, startSec: seg.startSec });
-    }
-    for (const seg of merged) {
-      const piece = makeEl("span", `timeline-seg ${ROLE_CLASS[seg.label] || "sp-unknown"}`);
-      piece.style.left = `${seg.start * 100}%`;
-      piece.style.width = `${seg.width * 100}%`;
-      piece.title = `${Number.isFinite(seg.startSec) ? `${formatSeconds(seg.startSec)} ` : ""}${seg.label}`;
-      strip.appendChild(piece);
-    }
-    block.appendChild(strip);
-    el.labeledReport.appendChild(block);
-  }
+  const hidden = report.flatMap((g) => g.rows).filter((row) => row.unavailable).map((row) => row.name);
+  if (hidden.length) more.appendChild(makeEl("p", "help-text", `시각이 없어 계산하지 못한 항목(${hidden.join(", ")})은 뺐어요.`));
+  el.labeledReport.appendChild(more);
 }
 
 export function addAuditLog(el, message, level = "info") {
@@ -491,32 +494,43 @@ function makeShareBar(title, parts, note = "") {
 }
 
 /**
- * '대화 돌아보기' 영역을 그린다. reflection = { metrics, checklist, timelineNote }
+ * '대화 돌아보기' 영역을 그린다.
+ * reflection = { utterances, metrics, checklist, coaching, chains, partial }
+ * opts = { myRole, onMyRoleChange }
  * 모델이 준 글자는 모두 textContent로만 넣는다.
  */
-export function renderReflection(el, reflection) {
+export function renderReflection(el, reflection, { myRole = "평가자", onMyRoleChange = null } = {}) {
   if (!el.reflectionBody) return;
   el.reflectionBody.innerHTML = "";
   const metrics = reflection?.metrics;
   const checklist = reflection?.checklist || [];
+  const coaching = reflection?.coaching?.[myRole] || null;
+  // 꼬리질문 사슬은 대화를 이끄는 평가자 기준으로 센다(피평가자에게는 '내 설명이 얼마나 깊이 파였나').
+  const chainInfo = reflection?.chains?.평가자 || null;
+  const myQuestions = reflection?.chains?.[myRole]?.questionTurns ?? 0;
+
+  if (reflection?.partial) {
+    el.reflectionBody.appendChild(
+      makeEl("div", "help-text", "응답이 중간에 끊겨 초안만 받았습니다. '다시 쓰기'로 초안을 다시 만들면 돌아보기도 함께 받아요.")
+    );
+  }
 
   if (!metrics || metrics.utteranceCount === 0) {
     el.reflectionBody.appendChild(
       makeEl("div", "help-text", "말 단위 표시를 받지 못해 지표를 계산하지 못했습니다. 초안과 포인트는 그대로 쓸 수 있습니다.")
     );
   } else {
-    el.reflectionBody.appendChild(
-      makeShareBar(
-        "발언 비중",
-        [
-          { label: "평가자", share: metrics.speakerShare.평가자, cls: SPEAKER_CLASS.평가자 },
-          { label: "피평가자", share: metrics.speakerShare.피평가자, cls: SPEAKER_CLASS.피평가자 },
-          { label: "화자 불명", share: metrics.speakerShare.불명, cls: SPEAKER_CLASS.불명 }
-        ],
-        `글자 수 기준 · 총 ${metrics.totalChars.toLocaleString("ko-KR")}자`
-      )
-    );
+    el.reflectionBody.appendChild(renderMyRoleToggle(myRole, onMyRoleChange));
 
+    // 다음엔 이것 하나
+    if (coaching?.nextStep) {
+      const next = makeEl("div", "next-step");
+      next.appendChild(makeEl("span", "next-step-label", "다음 대화에서 해 볼 것"));
+      next.appendChild(makeEl("strong", "next-step-text", coaching.nextStep));
+      el.reflectionBody.appendChild(next);
+    }
+
+    // 내 역할 기준 핵심 수치 세 개
     const stats = makeEl("div", "refl-stats");
     const addStat = (label, value, sub = "") => {
       const box = makeEl("div", "refl-stat");
@@ -525,18 +539,82 @@ export function renderReflection(el, reflection) {
       if (sub) box.appendChild(makeEl("span", "help-text", sub));
       stats.appendChild(box);
     };
-    const q = metrics.questionCount;
-    addStat("질문", `${q.total}번`, `평가자 ${q.평가자} · 피평가자 ${q.피평가자}${q.불명 ? ` · 불명 ${q.불명}` : ""}`);
-    addStat("주고받기", `${metrics.turnCount}번`, "화자가 바뀐 횟수");
-    const run = metrics.longestRun;
-    if (run) {
-      const range = Number.isFinite(run.startT) && Number.isFinite(run.endT)
-        ? ` · ${formatSeconds(run.startT)}–${formatSeconds(run.endT)}`
-        : "";
-      addStat("가장 길게 이어진 설명", `${run.speaker} 약 ${run.chars.toLocaleString("ko-KR")}자`, `말 묶음 ${run.utteranceCount}개${range}`);
+    if (chainInfo && myRole === "평가자") {
+      addStat(
+        "가장 길게 이어 판 주제",
+        chainInfo.longest ? `${chainInfo.longest.length}단계` : "없음",
+        chainInfo.longest ? "질문 → 답 → 이어 물은 질문의 연쇄" : "답을 받아 이어 물은 질문이 아직 없어요"
+      );
+      addStat("이어 물은 질문", `${chainInfo.followUps}번`, `내가 질문한 차례 ${chainInfo.questionTurns}번 중`);
+    } else if (chainInfo) {
+      addStat(
+        "내 설명이 파고들어진 깊이",
+        chainInfo.longest ? `${chainInfo.longest.length}단계` : "없음",
+        chainInfo.longest ? "평가자가 내 답을 받아 이어 물은 가장 긴 연쇄" : "내 답을 받아 이어 물은 질문은 없었어요"
+      );
+      addStat("내가 한 질문", `${myQuestions}번`, "피평가자도 되물으며 대화를 넓힐 수 있어요");
     }
+    const other = myRole === "평가자" ? "피평가자" : "평가자";
+    addStat(
+      myRole === "평가자" ? "상대가 말한 비중" : "내가 말한 비중",
+      pct(metrics.speakerShare[myRole === "평가자" ? other : myRole]),
+      myRole === "평가자" ? "평가자는 상대가 말할 공간을 열어 주는 역할이에요" : "글자 수 기준"
+    );
     el.reflectionBody.appendChild(stats);
 
+    // 대화 지도
+    const scenes = coaching?.scenes || [];
+    const mapBlock = makeEl("div", "refl-block");
+    const head = makeEl("div", "refl-head");
+    head.appendChild(makeEl("span", "refl-title", "대화 지도"));
+    head.appendChild(makeEl("span", "help-text", "막대: 말한 구간 · 점: 질문"));
+    mapBlock.appendChild(head);
+    mapBlock.appendChild(
+      renderConversationMap({
+        timeline: metrics.timeline,
+        chainRole: "평가자",
+        chains: chainInfo?.chains || [],
+        scenes,
+        onPin: (i) => {
+          const card = document.getElementById(`scene-${i}`);
+          card?.scrollIntoView({ behavior: "smooth", block: "center" });
+          card?.focus({ preventScroll: true });
+        }
+      })
+    );
+    el.reflectionBody.appendChild(mapBlock);
+
+    // 다시 볼 장면
+    if (scenes.length > 0) {
+      const block = makeEl("div", "refl-block");
+      const h = makeEl("div", "refl-head");
+      h.appendChild(makeEl("span", "refl-title", `다시 볼 장면 (${myRole})`));
+      h.appendChild(makeEl("span", "help-text", "모델이 고른 장면 · 인용은 대본에서 확인한 것만 남겼어요"));
+      block.appendChild(h);
+      const lineTime = (line) => {
+        let best = null;
+        for (const u of reflection.utterances || []) {
+          if (Number.isFinite(u.firstLine) && u.firstLine <= line && (!best || u.firstLine > best.firstLine)) best = u;
+        }
+        return best && Number.isFinite(best.t) ? best.t : null;
+      };
+      block.appendChild(renderSceneCards(scenes, { lineTime }));
+      el.reflectionBody.appendChild(block);
+    } else if (reflection?.coaching) {
+      el.reflectionBody.appendChild(makeEl("p", "help-text", `${myRole} 쪽에서 대본 근거가 분명한 장면을 찾지 못했어요.`));
+    }
+
+    el.reflectionBody.appendChild(
+      makeShareBar(
+        "발언 비중",
+        [
+          { label: "평가자", share: metrics.speakerShare.평가자, cls: SPEAKER_CLASS.평가자 },
+          { label: "피평가자", share: metrics.speakerShare.피평가자, cls: SPEAKER_CLASS.피평가자 },
+          { label: "화자 불명", share: metrics.speakerShare.불명, cls: SPEAKER_CLASS.불명 }
+        ].filter((p) => p.label !== "화자 불명" || p.share > 0),
+        `글자 수 기준 · 총 ${metrics.totalChars.toLocaleString("ko-KR")}자`
+      )
+    );
     if (metrics.relationLabeledChars > 0) {
       el.reflectionBody.appendChild(
         makeShareBar(
@@ -551,50 +629,29 @@ export function renderReflection(el, reflection) {
       );
     }
 
-    const tl = metrics.timeline;
-    if (tl && tl.segments.length > 0) {
-      const block = makeEl("div", "refl-block");
-      const head = makeEl("div", "refl-head");
-      head.appendChild(makeEl("span", "refl-title", tl.basis === "time" ? "시간 흐름" : "발언 순서 흐름"));
-      head.appendChild(
-        makeEl(
-          "span",
-          "help-text",
-          tl.basis === "time"
-            ? `녹음 경과 ${formatSeconds(tl.startSec)}–${formatSeconds(tl.startSec + tl.durationSec)} · 위: 대화 성격, 아래: 화자`
-            : "시각 정보가 없어 글자 수 비례로 그렸습니다 · 위: 대화 성격, 아래: 화자"
-        )
-      );
-      block.appendChild(head);
-
-      for (const lane of ["relation", "speaker"]) {
-        const strip = makeEl("div", `timeline-strip lane-${lane}`);
-        // 같은 색이 이어지는 조각은 하나로 합쳐 경계선이 생기지 않게 한다
-        const merged = [];
-        for (const seg of tl.segments) {
-          const label = lane === "relation" ? (seg.relation || "표시 없음") : seg.speaker;
-          const last = merged[merged.length - 1];
-          if (last && last.label === label) {
-            last.width = seg.start + seg.width - last.start;
-          } else {
-            merged.push({ label, start: seg.start, width: seg.width, startSec: seg.startSec });
-          }
-        }
-        for (const seg of merged) {
-          const cls = lane === "relation"
-            ? (RELATION_CLASS[seg.label] || "rel-none")
-            : (SPEAKER_CLASS[seg.label] || "sp-unknown");
-          const piece = makeEl("span", `timeline-seg ${cls}`);
-          piece.style.left = `${seg.start * 100}%`;
-          piece.style.width = `${seg.width * 100}%`;
-          const when = Number.isFinite(seg.startSec) ? `${formatSeconds(seg.startSec)} ` : "";
-          piece.title = `${when}${seg.label}`;
-          strip.appendChild(piece);
-        }
-        block.appendChild(strip);
-      }
-      el.reflectionBody.appendChild(block);
+    // 나머지 수치는 접어 둔다
+    const more = makeEl("details", "refl-more");
+    more.appendChild(makeEl("summary", "", "자세한 수치"));
+    const moreStats = makeEl("div", "refl-stats");
+    const addMore = (label, value, sub = "") => {
+      const box = makeEl("div", "refl-stat");
+      box.appendChild(makeEl("span", "refl-stat-label", label));
+      box.appendChild(makeEl("strong", "refl-stat-value", value));
+      if (sub) box.appendChild(makeEl("span", "help-text", sub));
+      moreStats.appendChild(box);
+    };
+    const q = metrics.questionCount;
+    addMore("질문", `${q.total}번`, `평가자 ${q.평가자} · 피평가자 ${q.피평가자}${q.불명 ? ` · 불명 ${q.불명}` : ""}`);
+    addMore("주고받기", `${metrics.turnCount}번`, "화자가 바뀐 횟수");
+    const run = metrics.longestRun;
+    if (run) {
+      const range = Number.isFinite(run.startT) && Number.isFinite(run.endT)
+        ? ` · ${formatSeconds(run.startT)}–${formatSeconds(run.endT)}`
+        : "";
+      addMore("가장 길게 이어진 설명", `${run.speaker} 약 ${run.chars.toLocaleString("ko-KR")}자`, `말 묶음 ${run.utteranceCount}개${range}`);
     }
+    more.appendChild(moreStats);
+    el.reflectionBody.appendChild(more);
   }
 
   if (checklist.length > 0) {

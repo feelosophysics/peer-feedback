@@ -9,6 +9,7 @@ export const GATEWAY_KEY_STORAGE = "peer_feedback_key_gateway";
 export const TRANSCRIPT_BACKUP_STORAGE = "peer_feedback_transcript_backup_v1";
 export const WEB_SPEECH_PREF_STORAGE = "peer_feedback_web_speech";
 export const MISSION_PREF_STORAGE = "peer_feedback_mission";
+export const MY_ROLE_PREF_STORAGE = "peer_feedback_my_role"; // 대화 돌아보기에서 고른 '나는 평가자/피평가자'
 
 export const CHUNK_TIMESLICE_MS = 5000; // 5초마다 녹음 조각을 저장
 export const AUDIO_BITRATE_BPS = 24000; // 24kbps 말소리 녹음 (1시간 약 11MB)
@@ -21,7 +22,7 @@ export const GEMINI_DEFAULT_BASE_URL = `https://${GEMINI_HOST}`;
 export const GEMINI_DEFAULT_MODEL = "gemini-4-hydrogen";
 export const GEMINI_BACKUP_MODEL = "gemini-3.8-flash";
 // 그래도 안 되면 낮은 체급까지 차례로 내려간다(3.6 flash부터는 화자 구분이 덜 정확할 수 있음).
-export const GEMINI_AUTO_MODELS = [GEMINI_DEFAULT_MODEL, GEMINI_BACKUP_MODEL, "gemini-3.6-flash", "gemini-3-flash"];
+export const GEMINI_AUTO_MODELS = [GEMINI_DEFAULT_MODEL, GEMINI_BACKUP_MODEL, "gemini-3.6-flash", "gemini-3-flash-preview"];
 export const GEMINI_AUTO_CHAIN_TEXT = GEMINI_AUTO_MODELS.slice(1).join(" → ");
 
 // OpenAI 호환 게이트웨이 기본 CHAT 모델 카탈로그 (구형 2.5 이하 및 비-CHAT 제외)

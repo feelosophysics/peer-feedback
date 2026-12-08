@@ -56,7 +56,14 @@ export function pickGeminiModels(rawModels = []) {
   const ids = rawModels
     .filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes("generateContent"))
     .map((m) => String(m.name || m.id || "").replace(/^models\//, ""))
-    .filter((id) => /^gemini-/i.test(id) && isGatewayChatModelAllowed(id) && !/live|translate|thinking-exp|learnlm/i.test(id));
+    // "gemini-<버전>-…" 형태의 범용 모델만 남긴다. 버전 없이 이름이 붙는 전용 모델
+    // (gemini-nano-banana-*, gemini-omni-*, gemini-robotics-*, gemini-decision-* 등)과 이미지 모델은 뺀다.
+    .filter(
+      (id) =>
+        /^gemini-\d+(\.\d+)?-/i.test(id) &&
+        isGatewayChatModelAllowed(id) &&
+        !/live|translate|thinking-exp|learnlm|image|robotics|omni/i.test(id)
+    );
   const autoRank = (id) => {
     const i = GEMINI_AUTO_MODELS.indexOf(id);
     return i < 0 ? GEMINI_AUTO_MODELS.length : i;
@@ -373,6 +380,8 @@ export async function runGeminiDiagnostics({ apiKey, onProgress, fetchImpl = fet
       models,
       prompt: 'Reply with JSON: {"ok":true}',
       json: true,
+      // 연결 점검은 분당 요청 수를 아끼려고 기다렸다 다시 보내지 않는다(모델마다 한 번씩만).
+      retryDelaysMs: [],
       fetchImpl
     });
     return {

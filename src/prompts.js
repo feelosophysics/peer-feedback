@@ -52,9 +52,13 @@ export function missionSection(mission, title = "미션 참고") {
 ${terms}`;
 }
 
+// 꼬리질문: 바로 앞 상대 답의 내용을 받아 더 파고든 질문인지만 본다(깊이 등급은 매기지 않는다).
+export const FOLLOW_UP_RULE = `- followUp: 질문 묶음이 바로 앞에서 상대가 한 답의 내용을 받아 더 파고들면 true("그럼 그 값은 언제 지워요?"처럼). 새 주제를 꺼내거나 질문이 아니면 이 칸은 적지 않습니다(출력을 줄이려고 true일 때만 적음).`;
+
 export const LABELED_UTTERANCE_RULES = `[말 단위 표시 규칙]
 - 대본의 각 줄 앞에는 [번호]가 붙어 있고, 한 줄은 이미 한 사람의 발언입니다. 같은 라벨의 줄이 이어지면 한 묶음으로 묶어도 됩니다.
 - 묶음마다 from·to(줄 번호), speaker(그 라벨의 역할: "평가자" | "피평가자" | "불명"), question(질문이면 true), relation을 붙입니다.
+${FOLLOW_UP_RULE}
 - 모든 줄이 빠짐없이 한 번씩 어느 묶음에 들어가야 합니다. 비율이나 개수는 계산하지 않습니다.`;
 
 export function rolesSection(roles) {
@@ -74,7 +78,17 @@ export const POINT_RULES = `[대화 포인트 규칙]
 export const UTTERANCE_RULES = `[말 단위 표시 규칙]
 - 대본의 각 줄 앞에는 [번호]가 붙어 있습니다. 이어지는 줄을 같은 사람이 같은 흐름으로 말했으면 한 묶음으로, 화자나 주제가 바뀌면 새 묶음으로 나눕니다.
 - 묶음마다 from·to(줄 번호), speaker("평가자" | "피평가자" | "불명"), question(그 묶음이 질문이면 true), relation(위 relation과 같은 기준)을 붙입니다.
+${FOLLOW_UP_RULE}
 - 모든 줄이 빠짐없이 한 번씩 어느 묶음에 들어가야 합니다. 비율이나 개수는 계산하지 않습니다.`;
+
+// 나만 보는 대화 돌아보기용. 점수나 등급 없이 다시 볼 장면만 고른다.
+export const COACHING_RULES = `[대화 코칭 규칙 — 나만 보는 돌아보기용, 초안에는 넣지 않음]
+- 평가자는 대화를 이끄는 사람입니다. 평가자에게는 상대 답에서 더 파고들 수 있었는데 넘어간 곳("놓친 꼬리질문")과 한 주제를 이어 물으며 잘 파고든 곳("잘 판 장면")을 고릅니다.
+- 피평가자에게는 이유·예시·한계를 덧붙였으면 좋았을 설명("더 풀 수 있었던 설명")과 근거를 들어 잘 설명한 곳("잘 설명한 장면")을 고릅니다.
+- 역할마다 장면은 1–3개, 대본에 근거가 분명한 것만 고릅니다. 억지로 채우지 않습니다.
+- line은 그 장면이 있는 대본 줄 번호, quote는 그 줄에 실제로 있는 표현을 그대로 짧게 옮깁니다.
+- suggestion은 그 대화 맥락에 맞는 구체적인 한 문장입니다("왜 그렇게 했어요?" 같은 일반적인 질문은 피합니다).
+- nextStep은 장면에서 나온 행동 하나를 한 문장으로 씁니다. 점수·등급·평가하는 말투는 쓰지 않습니다.`;
 
 export const DRAFT_RULES = `[초안 작성 규칙]
 - 실제 대화 내용을 충실하게 정리합니다. 과하게 가공하거나 창작하지 않고, 대본에 없는 내용은 쓰지 않습니다.
@@ -129,8 +143,12 @@ const POINTS_SCHEMA = `"conversationPoints": [
     { "id": "p1", "speaker": "평가자" | "피평가자" | "공통", "topic": "짧은 주제", "kind": "${POINT_KINDS[0]}", "quote": "대본 원문 표현 또는 빈 문자열", "relation": "${RELATIONS[0]}", "summary": "무엇을 이야기했는지 1–2문장" }
   ]`;
 const UTTERANCES_SCHEMA = `"utterances": [
-    { "from": 1, "to": 3, "speaker": "평가자" | "피평가자" | "불명", "question": true, "relation": "${RELATIONS[0]}" }
+    { "from": 1, "to": 3, "speaker": "평가자" | "피평가자" | "불명", "question": true, "followUp": true, "relation": "${RELATIONS[0]}" }
   ]`;
+const COACHING_SCHEMA = `"coaching": {
+    "평가자": { "scenes": [ { "line": 12, "kind": "놓친 꼬리질문" | "잘 판 장면", "quote": "대본 원문 그대로 짧게", "note": "어떤 장면인지 한 문장", "suggestion": "놓친 꼬리질문이면 이어서 물어볼 수 있었던 질문 하나, 아니면 빈 문자열" } ], "nextStep": "다음 대화에서 해 볼 행동 하나" },
+    "피평가자": { "scenes": [ { "line": 20, "kind": "더 풀 수 있었던 설명" | "잘 설명한 장면", "quote": "대본 원문 그대로 짧게", "note": "어떤 장면인지 한 문장", "suggestion": "더 풀 수 있었던 설명이면 덧붙일 수 있었던 이유·예시 하나, 아니면 빈 문자열" } ], "nextStep": "다음 대화에서 해 볼 행동 하나" }
+  }`;
 const COVERAGE_SCHEMA = `"checklistCoverage": [
     { "item": "체크 항목 원문", "covered": true, "evidence": "다뤘다면 어느 대목인지 짧게, 아니면 빈 문자열" }
   ]`;
@@ -202,7 +220,8 @@ export function buildFullAnalysisPrompt({
 1. ${firstStep}
 2. 대화 포인트를 뽑습니다.
 3. 대본 줄 번호를 기준으로 말 묶음을 표시합니다.
-${hasChecklist ? "4. 체크 항목마다 대화에서 다뤘는지 표시합니다.\n5." : "4."} 두 피드백 초안을 씁니다.`;
+${hasChecklist ? "4. 체크 항목마다 대화에서 다뤘는지 표시합니다.\n5." : "4."} 두 피드백 초안을 씁니다.
+${hasChecklist ? "6." : "5."} 평가자·피평가자마다 다시 볼 장면을 고릅니다(대화 코칭).`;
 
   const system = joinBlocks([
     ROLE_BLOCK,
@@ -213,12 +232,15 @@ ${hasChecklist ? "4. 체크 항목마다 대화에서 다뤘는지 표시합니�
     POINT_RULES,
     isLabeled ? LABELED_UTTERANCE_RULES : UTTERANCE_RULES,
     draftBlock({ tone, length }),
+    COACHING_RULES,
+    // 초안을 맨 앞에 둔다: 응답이 길이 한도에서 잘려도 초안은 살릴 수 있게.
     jsonBlock([
+      DRAFTS_SCHEMA,
       isLabeled ? LABELED_ROLES_SCHEMA : ROLES_SCHEMA,
       POINTS_SCHEMA,
       UTTERANCES_SCHEMA,
       hasChecklist ? COVERAGE_SCHEMA : "",
-      DRAFTS_SCHEMA
+      COACHING_SCHEMA
     ].filter(Boolean))
   ]);
 

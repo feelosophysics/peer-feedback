@@ -3,7 +3,8 @@
 // - 대본은 붙여넣은 화자 라벨 대본과 같은 경로로 돌아보기를 계산하고, 초안은 대본(글)으로 만든다.
 import { GEMINI_AUTO_CHAIN_TEXT, GEMINI_DEFAULT_BASE_URL, GEMINI_DEFAULT_MODEL } from "./constants.js";
 import { formatLabeledLine, parseLabeledTranscript } from "./transcript.js";
-import { formatBytes, formatDuration, formatMMSS, generateId, isGeminiBaseUrl, normalizeGatewayBaseUrl, parseModelJson, sanitizeDraftText } from "./utils.js";
+import { formatBytes, formatDuration, formatMMSS, generateId, isGeminiBaseUrl, normalizeGatewayBaseUrl, parseModelJson, salvageDraftsFromText, sanitizeDraftText } from "./utils.js";
+import { computeFollowUpChains, normalizeCoaching, swapCoachingRoles } from "./coaching.js";
 import { buildFullAnalysisPrompt, buildRefinePrompt, buildWebLlmPrompt, parseChecklistItems } from "./prompts.js";
 import {
   ROLE_OPTIONS,
@@ -27,11 +28,13 @@ import {
   loadStoredGatewayConfig,
   loadTranscriptBackup,
   loadMissionPref,
+  loadMyRolePref,
   loadWebSpeechPref,
   openDb,
   recordingFileName,
   saveStoredGatewayConfig,
   saveMissionPref,
+  saveMyRolePref,
   saveTranscriptBackup,
   saveWebSpeechPref
 } from "./storage.js";
@@ -78,6 +81,8 @@ const state = {
   directMode: isHostedHttpsOrigin(), // GitHub Pages 등 프록시 없는 HTTPS 페이지: 공급자 API를 직접 부른다
   localProxyAvailable: false,
   syncedModels: [],
+  myRole: loadMyRolePref(), // 대화 돌아보기의 '나는 평가자/피평가자'
+  connectionCheck: "", // "" 확인 전 | ok 키 확인됨 | fail 확인 실패
   timedLines: [], // [{ t: 녹음 경과 초, text }] Chrome 받아적기가 확정한 줄마다 (시간 흐름용)
   totalActiveSeconds: 0,
   currentRec: null, // 이번 대화의 녹음 { recId, startedAt, mime, size, durationSec }
@@ -169,7 +174,7 @@ function syncConnectionUi() {
   const config = getConfig();
   const provider = providerOf(config);
   const problem = provider === "openai" && needsProxy() ? "게이트웨이 · 실행기 필요" : "";
-  renderConnectionChip(el, { provider, problem });
+  renderConnectionChip(el, { provider, problem, check: state.connectionCheck });
   const showProxy = (needsProxy() && Boolean(config.baseUrl)) || window.location.protocol === "file:";
   el.proxyNoticeBanner.classList.toggle("hidden", !showProxy);
   syncTranscribeHint();
@@ -177,6 +182,7 @@ function syncConnectionUi() {
 
 function resetConnectionState() {
   resetGatewayFeatureCache();
+  state.connectionCheck = "";
   state.syncedModels = [];
   renderModelSelectOptions(el, [], modelListKind());
   renderDiagnosticsBox(el, null);
@@ -265,6 +271,11 @@ async function syncModels(silent = false) {
     state.syncedModels = models;
     renderModelSelectOptions(el, models, modelListKind());
     el.modelSyncStatus.textContent = describeModelList(models);
+    // 모델 목록을 받았으면 키는 유효하다(글 생성 요청은 쓰지 않음).
+    if (provider === "gemini" && !state.connectionCheck) {
+      state.connectionCheck = "ok";
+      syncConnectionUi();
+    }
   } catch (err) {
     el.modelSyncStatus.textContent = `모델 목록을 받지 못했어요. 자동 설정은 그대로 씁니다 (${err.message})`;
     if (!silent) log(`모델 목록 받기 실패: ${err.message}`, "warn");
@@ -315,6 +326,8 @@ async function handleDiagnose() {
     syncConnectionUi();
 
     const ok = result.status === "text_ready";
+    state.connectionCheck = ok ? "ok" : "fail";
+    syncConnectionUi();
     log(`연결 확인: ${result.message} — ${result.detail}`, ok ? "ok" : "err");
     renderDiagnosticsBox(el, {
       variant: ok ? "success" : "error",
@@ -656,6 +669,9 @@ function applyLabeledRoles(roles) {
   renderLabeledView();
   const fr = state.finalResult;
   if (fr?.labeledRoles && fr.labeledEntries) {
+    // 예전 평가자가 이제 피평가자면(맞바꿈) 사람을 따라 코칭도 바꾼다.
+    const prevReviewer = Object.keys(fr.labeledRoles).find((l) => fr.labeledRoles[l] === "평가자");
+    if (prevReviewer && roles[prevReviewer] === "피평가자") fr.reflection.coaching = swapCoachingRoles(fr.reflection.coaching);
     fr.labeledRoles = { ...roles };
     fr.inferredRoles = rolesBannerText(roles);
     el.roleSpeakerA.textContent = fr.inferredRoles.speakerA;
@@ -663,11 +679,27 @@ function applyLabeledRoles(roles) {
     const relations = fr.reflection?.utterances || [];
     fr.reflection.utterances = buildLabeledUtterances(fr.labeledEntries, roles).map((u, i) => ({
       ...u,
-      relation: relations[i]?.relation ?? u.relation
+      relation: relations[i]?.relation ?? u.relation,
+      followUp: relations[i]?.followUp ?? u.followUp
     }));
     fr.reflection.metrics = computeConversationMetrics(fr.reflection.utterances);
-    renderReflection(el, fr.reflection);
+    showReflection();
   }
+}
+
+// 대화 돌아보기를 그린다. 꼬리질문 사슬은 말 묶음이 바뀔 때마다 다시 센다.
+function showReflection() {
+  const fr = state.finalResult;
+  if (!fr) return;
+  fr.reflection.chains = computeFollowUpChains(fr.reflection.utterances);
+  renderReflection(el, fr.reflection, {
+    myRole: state.myRole,
+    onMyRoleChange: (role) => {
+      state.myRole = role;
+      saveMyRolePref(role);
+      showReflection();
+    }
+  });
 }
 
 function useSpeechBackup() {
@@ -696,6 +728,7 @@ function getDraftOptions() {
 function applyFinalResult(raw, utterances, prepared) {
   const labeled = prepared.labeled;
   const list = Array.isArray(utterances) ? utterances : [];
+  // 장면 인용은 모델에 보낸 줄(라벨 대본이면 "[시각] 화자: 발언")과 대조한다.
   state.finalResult = {
     inferredRoles: labeled ? rolesBannerText(prepared.roles) : raw.inferredRoles || { speakerA: "평가자", speakerB: "피평가자" },
     conversationPoints: normalizeConversationPoints(raw.conversationPoints),
@@ -704,7 +737,9 @@ function applyFinalResult(raw, utterances, prepared) {
     reflection: {
       utterances: list,
       metrics: computeConversationMetrics(list),
-      checklist: mergeChecklistCoverage(getChecklistItems(), raw.checklistCoverage)
+      checklist: mergeChecklistCoverage(getChecklistItems(), raw.checklistCoverage),
+      coaching: raw.coaching ? normalizeCoaching(raw.coaching, prepared.lines) : null,
+      partial: Boolean(raw.salvaged)
     },
     // 라벨 대본이면 화자는 라벨 기준이고, 역할을 바꾸면 돌아보기를 다시 계산한다.
     labeledRoles: labeled ? { ...prepared.roles } : null,
@@ -712,9 +747,10 @@ function applyFinalResult(raw, utterances, prepared) {
   };
   el.reflectionBadge.textContent = labeled ? "화자 라벨 기준" : DEFAULT_REFLECTION_BADGE;
   el.reflectionNote.textContent = labeled
-    ? "화자는 대본의 화자 라벨과 고른 역할을 따르고(그 외는 '불명'에 넣음), 질문은 물음표로 셌습니다. 미션 관련도만 모델이 표시했고, 숫자는 브라우저가 글자 수(공백 제외)로 셌습니다."
+    ? "화자는 대본의 화자 라벨과 고른 역할을 따르고(그 외는 '불명'에 넣음), 질문은 물음표로 셌습니다. 미션 관련도·꼬리질문·다시 볼 장면은 모델이 표시했고, 숫자는 브라우저가 글자 수(공백 제외)로 셌습니다."
     : DEFAULT_REFLECTION_NOTE;
   renderResults(el, state.finalResult);
+  showReflection();
 }
 
 async function generateDrafts() {
@@ -734,7 +770,15 @@ async function generateDrafts() {
       const prepared = prepareTranscript(transcriptText);
       const prompt = buildFullAnalysisPrompt({ ...getDraftOptions(), numberedTranscript: prepared.numbered, labeledRoles: prepared.roles });
       const { text } = await generateJson({ config: getConfig(), prompt, ...llmHooks(signal, { forDraft: true }) });
-      const parsed = parseModelJson(text);
+      let parsed;
+      try {
+        parsed = parseModelJson(text);
+      } catch (err) {
+        // 응답 끝이 잘려 JSON을 못 읽어도 맨 앞의 초안은 살린다(돌아보기는 비워 둠).
+        parsed = salvageDraftsFromText(text);
+        if (!parsed) throw err;
+        log(`응답이 중간에 끊겨(${text.length}자) 초안만 살렸습니다. 대화 돌아보기는 비어 있어요.`, "warn");
+      }
       const utterances = prepared.labeled
         ? buildLabeledUtterances(prepared.labeled.entries, prepared.roles, parsed.utterances)
         : resolveUtterances(parsed.utterances, prepared.lines, prepared.times);
@@ -804,18 +848,20 @@ async function swapRolesAndRegenerate() {
     } else {
       fr.labeledRoles = swapped;
       fr.inferredRoles = rolesBannerText(swapped);
+      reflection.coaching = swapCoachingRoles(reflection.coaching);
       reflection.utterances = swapUtteranceSpeakers(reflection.utterances);
       reflection.metrics = computeConversationMetrics(reflection.utterances);
     }
     Object.assign(roles, fr.inferredRoles);
   } else {
+    reflection.coaching = swapCoachingRoles(reflection.coaching);
     reflection.utterances = swapUtteranceSpeakers(reflection.utterances);
     reflection.metrics = computeConversationMetrics(reflection.utterances);
   }
   el.roleSpeakerA.textContent = roles.speakerA;
   el.roleSpeakerB.textContent = roles.speakerB;
   renderPointsList(el, fr);
-  renderReflection(el, fr.reflection);
+  showReflection();
   log("평가자 ↔ 피평가자를 바꾸고 초안을 다시 씁니다.", "info");
   await regenerateDraftsFromPoints();
 }

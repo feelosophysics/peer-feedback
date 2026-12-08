@@ -159,6 +159,27 @@ export function parseModelJson(rawText) {
 }
 
 /**
+ * JSON 전체를 읽지 못했을 때(응답이 길이 한도에서 잘린 경우 등) 맨 앞의 두 초안만이라도 건진다.
+ * 둘 다 없으면 null.
+ */
+export function salvageDraftsFromText(rawText) {
+  const text = String(rawText || "");
+  const pick = (key) => {
+    const m = text.match(new RegExp(`"${key}"\\s*:\\s*("(?:\\\\.|[^"\\\\])*")`));
+    if (!m) return "";
+    try {
+      return JSON.parse(m[1]);
+    } catch {
+      return "";
+    }
+  };
+  const reviewerToRevieweeDraft = pick("reviewerToRevieweeDraft");
+  const revieweeToReviewerDraft = pick("revieweeToReviewerDraft");
+  if (!reviewerToRevieweeDraft && !revieweeToReviewerDraft) return null;
+  return { reviewerToRevieweeDraft, revieweeToReviewerDraft, salvaged: true };
+}
+
+/**
  * 피드백 입력란은 마크다운을 렌더링하지 않으므로 남은 서식 기호를 걷어낸다.
  * "- " 목록과 빈 줄은 그대로 두고, *·• 목록 기호는 "- "로 맞춘다.
  */

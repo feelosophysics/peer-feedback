@@ -63,7 +63,7 @@ function toLineNo(v) {
  * 모델이 표시한 말 묶음을 브라우저에서 셀 수 있는 형태로 바꾼다.
  * - 대본 줄이 있으면 from–to 줄 번호로 글자 수와 시작 시각을 구한다. 표시되지 않은 줄은 '불명'으로 채운다.
  * - 대본 줄이 없으면(음성만 보낸 경우) 묶음의 받아적기 text 길이를 쓴다.
- * 결과: [{ speaker, isQuestion, relation, chars, t, firstLine }]
+ * 결과: [{ speaker, isQuestion, followUp, relation, chars, t, firstLine }]
  */
 export function resolveUtterances(rawUtterances, lines = [], times = []) {
   const raw = Array.isArray(rawUtterances) ? rawUtterances : [];
@@ -73,6 +73,7 @@ export function resolveUtterances(rawUtterances, lines = [], times = []) {
       .map((u) => ({
         speaker: normalizeSpeaker(u?.speaker),
         isQuestion: toBool(u?.question),
+        followUp: toBool(u?.followUp),
         relation: normalizeRelation(u?.relation),
         chars: String(u?.text || "").replace(/\s+/g, "").length,
         t: null,
@@ -109,6 +110,7 @@ export function resolveUtterances(rawUtterances, lines = [], times = []) {
     result.push({
       speaker: src ? normalizeSpeaker(src.speaker) : "불명",
       isQuestion: src ? toBool(src.question) : false,
+      followUp: src ? toBool(src.followUp) : false,
       relation: src ? normalizeRelation(src.relation) : null,
       chars,
       t: Number.isFinite(startTime) ? startTime : null,
@@ -242,7 +244,10 @@ export function buildTimeline(utterances = []) {
         startSec: start,
         endSec: end,
         relation: u.relation,
-        speaker: u.speaker
+        speaker: u.speaker,
+        isQuestion: Boolean(u.isQuestion),
+        followUp: Boolean(u.followUp),
+        firstLine: u.firstLine ?? null
       };
     }).filter((s) => s.width > 0);
     return { basis: "time", segments, durationSec: total, startSec: firstT };
@@ -257,7 +262,10 @@ export function buildTimeline(utterances = []) {
       startSec: null,
       endSec: null,
       relation: u.relation,
-      speaker: u.speaker
+      speaker: u.speaker,
+      isQuestion: Boolean(u.isQuestion),
+      followUp: Boolean(u.followUp),
+      firstLine: u.firstLine ?? null
     };
     acc += u.chars;
     return seg;
@@ -599,7 +607,9 @@ export function computeDialogueMetrics(entries = [], roles = guessSpeakerRoles(e
       chars: charCount(e.text),
       t: e.timeIssue ? null : e.start,
       speaker: roles[e.speaker] || "그 외",
-      relation: null
+      relation: null,
+      isQuestion: countQuestionMarks(e.text) > 0,
+      firstLine: e.index + 1
     }))
   );
 
@@ -775,6 +785,7 @@ export function buildDialogueReport(m) {
  */
 export function buildLabeledUtterances(entries = [], roles = {}, modelUtterances = []) {
   const relationByLine = new Map();
+  const followUpLines = new Set();
   for (const u of Array.isArray(modelUtterances) ? modelUtterances : []) {
     let from = toLineNo(u?.from);
     let to = toLineNo(u?.to ?? u?.from);
@@ -782,6 +793,7 @@ export function buildLabeledUtterances(entries = [], roles = {}, modelUtterances
     if (from > to) [from, to] = [to, from];
     const rel = normalizeRelation(u?.relation);
     for (let ln = from; ln <= to; ln++) if (!relationByLine.has(ln)) relationByLine.set(ln, rel);
+    if (toBool(u?.followUp)) for (let ln = from; ln <= to; ln++) followUpLines.add(ln);
   }
   return entries
     .map((e, idx) => {
@@ -789,6 +801,7 @@ export function buildLabeledUtterances(entries = [], roles = {}, modelUtterances
       return {
         speaker: role === "평가자" || role === "피평가자" ? role : "불명",
         isQuestion: countQuestionMarks(e.text) > 0,
+        followUp: followUpLines.has(idx + 1),
         relation: relationByLine.get(idx + 1) || null,
         chars: charCount(e.text),
         t: e.timeIssue || !Number.isFinite(e.start) ? null : e.start,
