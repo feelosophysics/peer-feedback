@@ -49,13 +49,13 @@ export async function generateJson({ config, prompt, signal, onLog, onModelUsed 
 }
 
 /** 녹음을 Gemini에 보내 "[mm:ss] 화자1: 발언" 형식의 대본을 받는다. */
-export async function transcribeRecording({ config, blob, memo = "", signal, onLog, onModelUsed }) {
+export async function transcribeRecording({ config, blob, memo = "", mission = null, signal, onLog, onModelUsed }) {
   if (!canTranscribeAudio(config)) throw new Error("녹음 받아적기는 Gemini 키로만 할 수 있습니다.");
   const audio = await prepareInlineAudio(blob);
   const { text, modelId } = await callGeminiWithFallback({
     apiKey: config.apiKey,
     models: geminiModelCandidates(config),
-    prompt: buildAudioTranscriptPrompt({ memo }),
+    prompt: buildAudioTranscriptPrompt({ memo, mission }),
     audio,
     json: false,
     signal,

@@ -6,7 +6,8 @@ import {
   LEGACY_STORES,
   STORE_KEPT_AUDIO,
   TRANSCRIPT_BACKUP_STORAGE,
-  WEB_SPEECH_PREF_STORAGE
+  WEB_SPEECH_PREF_STORAGE,
+  MISSION_PREF_STORAGE
 } from "./constants.js";
 import { extractGatewayUrlParam, normalizeGatewayBaseUrl } from "./utils.js";
 
@@ -259,6 +260,24 @@ export function loadWebSpeechPref() {
 export function saveWebSpeechPref(enabled) {
   try {
     localStorage.setItem(WEB_SPEECH_PREF_STORAGE, enabled ? "on" : "off");
+  } catch {
+    // 저장소를 못 쓰면 이번 탭에서만 적용
+  }
+}
+
+/** 마지막으로 고른 미션 ID. 다음 대화도 같은 미션일 때가 많아 기억해 둔다. */
+export function loadMissionPref() {
+  try {
+    return localStorage.getItem(MISSION_PREF_STORAGE) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveMissionPref(missionId) {
+  try {
+    if (missionId) localStorage.setItem(MISSION_PREF_STORAGE, missionId);
+    else localStorage.removeItem(MISSION_PREF_STORAGE);
   } catch {
     // 저장소를 못 쓰면 이번 탭에서만 적용
   }

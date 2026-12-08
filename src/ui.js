@@ -720,3 +720,21 @@ export function startWaveform(canvas, stream, getRecordingState) {
     drawIdleWaveform(canvas);
   };
 }
+
+/** 상단 미션 선택에 기본·심화 미션을 묶어 채우고, 기억해 둔 미션을 고른다. */
+export function renderMissionOptions(el, missions, selectedId = "") {
+  const select = el.missionSelect;
+  select.length = 1; // 첫 칸 "미션 고르기 (선택)"만 남긴다
+  const groups = [
+    ["기본", missions.filter((m) => m.id.startsWith("B"))],
+    ["심화", missions.filter((m) => m.id.startsWith("A"))]
+  ];
+  for (const [title, list] of groups) {
+    if (list.length === 0) continue;
+    const group = document.createElement("optgroup");
+    group.label = title;
+    for (const m of list) group.append(new Option(`${m.id} · ${m.label}`, m.id));
+    select.append(group);
+  }
+  select.value = missions.some((m) => m.id === selectedId) ? selectedId : "";
+}

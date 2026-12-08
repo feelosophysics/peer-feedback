@@ -10,7 +10,13 @@
   <div class="container">
     <header class="topbar">
       <button id="btnHome" class="topbar-title" type="button" title="처음 화면으로">동료평가 상호 피드백</button>
-      <button id="connectionChip" class="conn-chip" type="button" title="연결 설정 열기">키 없음 · 연결 설정</button>
+      <div class="topbar-actions">
+        <!-- 고르면 받아적기·초안이 그 미션의 범용 용어와 주제 범위를 참고한다 -->
+        <select id="missionSelect" class="mission-chip" aria-label="대화한 미션" title="미션을 고르면 받아적기와 초안이 그 미션에 자주 나오는 용어를 알아듣고, 미션 이야기와 그 밖의 탐구를 더 잘 가려요">
+          <option value="">미션 고르기 (선택)</option>
+        </select>
+        <button id="connectionChip" class="conn-chip" type="button" title="연결 설정 열기">키 없음 · 연결 설정</button>
+      </div>
     </header>
 
     <!-- 로컬 실행기 안내: 게이트웨이 주소를 쓰는데 프록시가 없을 때만 보인다 -->
@@ -127,7 +133,7 @@
         <div class="card-header">
           <h2 class="card-title">초안 만들기</h2>
         </div>
-        <input id="missionMemoInput" type="text" aria-label="메모 (선택)" placeholder="메모 (선택) · 미션명이나 상대 이름 한 줄 — 이름을 적으면 초안에서 불러 줘요" />
+        <input id="missionMemoInput" type="text" aria-label="메모 (선택)" placeholder="메모 (선택) · 상대 이름이나 덧붙일 맥락 한 줄 — 이름을 적으면 초안에서 불러 줘요" />
         <div class="action-row">
           <button id="btnGenerate" class="btn-primary btn-lg" type="button">초안 만들기</button>
         </div>

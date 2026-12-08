@@ -34,6 +34,24 @@ export const LABELED_SOURCE_BLOCK = `[자료 읽는 법]
 - 띄어쓰기·동음이의어·개발 용어 오탈자가 있을 수 있습니다. 뜻이 바뀌지 않는 범위에서만 문맥으로 보정해 읽습니다.
 - 메모는 미션명이나 상대가 말한 미션 해석 한 줄일 수 있습니다. 비어 있으면 대화로 추론합니다.`;
 
+// 사용자가 고른 미션의 범용 용어·주제 범위. 대화 근거가 아니라 대본을 바로 읽기 위한 보조 자료다.
+export const MISSION_RULES = `[미션 참고 쓰는 법]
+- [미션 참고]는 사용자가 고른 미션의 주제 범위와 그 주제에서 자주 쓰는 용어 목록입니다. 대화에서 나온 말이 아닙니다.
+- 용어 목록은 대본에 소리대로 잘못 적힌 용어를 바로 읽고 표기를 맞추는 데만 씁니다. 대화에 나오지 않은 용어·개념은 포인트와 초안에 넣지 않습니다.
+- "미션 관련"과 "미션 밖 탐구"는 범위 설명을 기준으로 가릅니다. 범위 안의 주제면 "미션 관련", 거기서 출발해 범위 밖으로 넓혀 간 이야기면 "미션 밖 탐구"입니다.`;
+
+/** 고른 미션을 user 메시지에 싣는 블록. 미션을 고르지 않았으면 빈 문자열. */
+export function missionSection(mission, title = "미션 참고") {
+  if (!mission) return "";
+  const terms = (mission.terms || [])
+    .map((t) => (t.variants && t.variants.length ? `- ${t.term} (${t.variants.join(", ")})` : `- ${t.term}`))
+    .join("\n");
+  return `[${title} — ${mission.id} · ${mission.label}]
+범위: ${mission.scope}
+용어 (괄호 안은 다르게 말하거나 소리대로 적힐 수 있는 표기):
+${terms}`;
+}
+
 export const LABELED_UTTERANCE_RULES = `[말 단위 표시 규칙]
 - 대본의 각 줄 앞에는 [번호]가 붙어 있고, 한 줄은 이미 한 사람의 발언입니다. 같은 라벨의 줄이 이어지면 한 묶음으로 묶어도 됩니다.
 - 묶음마다 from·to(줄 번호), speaker(그 라벨의 역할: "평가자" | "피평가자" | "불명"), question(질문이면 true), relation을 붙입니다.
@@ -170,7 +188,8 @@ export function buildFullAnalysisPrompt({
   tone = DEFAULT_TONE,
   length = "medium",
   numberedTranscript = "",
-  labeledRoles = null
+  labeledRoles = null,
+  mission = null
 } = {}) {
   const hasChecklist = checklistItems.length > 0;
   // 화자 라벨 대본이면 화자는 추정하지 않고 라벨별 역할만 정하게 한다.
@@ -189,6 +208,7 @@ ${hasChecklist ? "4. 체크 항목마다 대화에서 다뤘는지 표시합니�
     ROLE_BLOCK,
     CONTEXT_BLOCK,
     isLabeled ? LABELED_SOURCE_BLOCK : SOURCE_BLOCK,
+    mission ? MISSION_RULES : "",
     task,
     POINT_RULES,
     isLabeled ? LABELED_UTTERANCE_RULES : UTTERANCE_RULES,
@@ -204,6 +224,7 @@ ${hasChecklist ? "4. 체크 항목마다 대화에서 다뤘는지 표시합니�
 
   const user = joinBlocks([
     memoSection(memo),
+    missionSection(mission),
     checklistSection(checklistItems),
     isLabeled ? rolesSection(labeledRoles) : "",
     transcriptSection(numberedTranscript, "대화 대본 (줄 번호 포함)")
@@ -216,7 +237,7 @@ ${hasChecklist ? "4. 체크 항목마다 대화에서 다뤘는지 표시합니�
  * 녹음을 듣고 화자를 구분해 받아적게 한다. 결과는 transcript.js가 읽는 한 줄 형식
  * "[mm:ss] 화자1: 발언"이라, 붙여넣은 화자 라벨 대본과 같은 경로로 돌아보기·초안을 만든다.
  */
-export function buildAudioTranscriptPrompt({ memo = "" } = {}) {
+export function buildAudioTranscriptPrompt({ memo = "", mission = null } = {}) {
   const system = joinBlocks([
     "당신은 한국어 대화를 정확하게 받아적는 속기사입니다.",
     CONTEXT_BLOCK,
@@ -228,10 +249,15 @@ export function buildAudioTranscriptPrompt({ memo = "" } = {}) {
 - 화자 라벨은 "화자1", "화자2"처럼 처음 말한 순서대로 붙이고, 대화 내내 같은 사람에게 같은 라벨을 씁니다.
 - 들리는 대로 적습니다. 요약·생략·윤문하지 않고, 개발 용어는 흔히 쓰는 영문 표기(예: README, API)로 적습니다.
 - 알아듣기 어려운 부분은 (안 들림)으로 적습니다. 웃음·박수 같은 소리는 적지 않습니다.
-- 대본 말고 다른 말(설명, 머리말, 코드 블록 표시)은 붙이지 않습니다.`
+- 대본 말고 다른 말(설명, 머리말, 코드 블록 표시)은 붙이지 않습니다.${
+      mission
+        ? "\n- [미션 용어]는 이 대화에 나올 수 있는 용어의 표기 목록입니다. 실제로 그렇게 들린 말만 목록의 표기로 적고, 목록에 있다는 이유로 들리지 않은 용어를 적거나 다른 말을 용어로 바꾸지 않습니다."
+        : ""
+    }`
   ]);
   const user = joinBlocks([
     `[메모 — 미션명·용어 확인에만 참고]\n${String(memo || "").trim() || "(없음)"}`,
+    missionSection(mission, "미션 용어"),
     "[첨부] 대화 음성 1개"
   ]);
   return { system, user };
@@ -330,7 +356,8 @@ export function buildWebLlmPrompt({
   tone = DEFAULT_TONE,
   length = "medium",
   numberedTranscript = "",
-  labeledRoles = null
+  labeledRoles = null,
+  mission = null
 } = {}) {
   const hasChecklist = checklistItems.length > 0;
   const isLabeled = Boolean(labeledRoles);
@@ -338,6 +365,7 @@ export function buildWebLlmPrompt({
     "동료평가 대화를 정리해 서로에게 남길 피드백 초안을 써 주세요. 아래 상황과 규칙을 읽고, 맨 아래 자료로 작성합니다.",
     CONTEXT_BLOCK,
     isLabeled ? WEB_LABELED_SOURCE_BLOCK : WEB_SOURCE_BLOCK,
+    mission ? MISSION_RULES : "",
     `${WEB_DRAFT_RULES}
 - 말투: ${getToneInstruction(tone)}
 - 분량: ${getLengthInstruction(length)}
@@ -346,6 +374,7 @@ ${DRAFT_FORMAT_EXAMPLE}`,
     webAnswerBlock(hasChecklist, isLabeled),
     "---",
     memoSection(memo),
+    missionSection(mission),
     checklistSection(checklistItems),
     isLabeled ? rolesSection(labeledRoles) : "",
     transcriptSection(numberedTranscript, "대화 대본")

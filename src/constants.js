@@ -8,6 +8,7 @@ export const GATEWAY_BASE_URL_STORAGE = "peer_feedback_gateway_base_url";
 export const GATEWAY_KEY_STORAGE = "peer_feedback_key_gateway";
 export const TRANSCRIPT_BACKUP_STORAGE = "peer_feedback_transcript_backup_v1";
 export const WEB_SPEECH_PREF_STORAGE = "peer_feedback_web_speech";
+export const MISSION_PREF_STORAGE = "peer_feedback_mission";
 
 export const CHUNK_TIMESLICE_MS = 5000; // 5초마다 녹음 조각을 저장
 export const AUDIO_BITRATE_BPS = 24000; // 24kbps 말소리 녹음 (1시간 약 11MB)

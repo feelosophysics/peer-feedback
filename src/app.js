@@ -26,13 +26,16 @@ import {
   clearTranscriptBackup,
   loadStoredGatewayConfig,
   loadTranscriptBackup,
+  loadMissionPref,
   loadWebSpeechPref,
   openDb,
   recordingFileName,
   saveStoredGatewayConfig,
+  saveMissionPref,
   saveTranscriptBackup,
   saveWebSpeechPref
 } from "./storage.js";
+import { MISSIONS, findMission } from "./missions.js";
 import { checkLocalProxyHealth, fetchAvailableModels, isHostedHttpsOrigin, resetGatewayFeatureCache } from "./provider-openai.js";
 import { listGeminiModels } from "./provider-gemini.js";
 import { canTranscribeAudio, generateJson, providerOf, runDiagnostics, transcribeRecording } from "./llm.js";
@@ -51,6 +54,7 @@ import {
   renderDiagnosticsBox,
   renderKeptRecordings,
   renderLabeledPanel,
+  renderMissionOptions,
   renderModelSelectOptions,
   renderPointsList,
   renderReflection,
@@ -88,6 +92,16 @@ const state = {
 
 const log = (msg, level) => addAuditLog(el, msg, level);
 const store = createRecordingStore({ getDb: () => state.db });
+
+// ── 미션 ──
+/** 상단에서 고른 미션(범용 용어·범위). 고르지 않았으면 null. */
+function selectedMission() {
+  return findMission(el.missionSelect.value);
+}
+
+function syncMissionChip() {
+  el.missionSelect.classList.toggle("selected", Boolean(selectedMission()));
+}
 
 // ── 화면 ──
 function goTo(screen) {
@@ -476,6 +490,7 @@ async function transcribeCurrentRecording() {
         config: getConfig(),
         blob,
         memo: el.missionMemoInput.value,
+        mission: selectedMission(),
         ...llmHooks(signal)
       });
       const current = el.liveTranscriptTextarea.value.trim();
@@ -661,6 +676,7 @@ function useSpeechBackup() {
 function getDraftOptions() {
   return {
     memo: el.missionMemoInput.value,
+    mission: selectedMission(),
     checklistItems: getChecklistItems(),
     tone: el.toneSelect.value,
     length: el.lengthSelect.value
@@ -971,6 +987,10 @@ function bindEvents() {
     if (!recorder.isActive()) goTo("home");
   });
   el.connectionChip.addEventListener("click", () => openSettings());
+  el.missionSelect.addEventListener("change", () => {
+    saveMissionPref(el.missionSelect.value);
+    syncMissionChip();
+  });
   el.btnCopyNodeCmd.addEventListener("click", () => copyTextToClipboard("node server.mjs", el.btnCopyNodeCmd, "복사"));
   el.btnRecheckProxy.addEventListener("click", detectLocalProxy);
 
@@ -1123,6 +1143,8 @@ async function init() {
   applyStoredConfig(stored);
   if (stored.fromLocation) log(`주소창에서 API 주소를 받았습니다 (${stored.baseUrl}).`, "info");
   el.webSpeechCheckbox.checked = loadWebSpeechPref();
+  renderMissionOptions(el, MISSIONS, loadMissionPref());
+  syncMissionChip();
   qrKey.restore();
   renderModelSelectOptions(el, [], modelListKind());
   drawIdleWaveform(el.waveformCanvas);
