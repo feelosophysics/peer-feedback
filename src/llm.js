@@ -3,8 +3,16 @@
 // - 그 밖의 OpenAI 호환 주소(학습장 게이트웨이 등): 글만 보낸다.
 import { buildAudioTranscriptPrompt } from "./prompts.js";
 import { isGeminiBaseUrl } from "./utils.js";
-import { callGeminiWithFallback, geminiModelCandidates, prepareGeminiAudio, runGeminiDiagnostics } from "./provider-gemini.js";
+import { callGeminiWithFallback, geminiModelCandidates, prepareGeminiAudio } from "./provider-gemini.js";
 import { callLLMWithFallback, runGatewayDiagnostics } from "./provider-openai.js";
+import { createModelSkipMemory } from "./model-limits.js";
+
+let skipMemory = null;
+/** 하루 한도·없는 모델을 건너뛰는 기억(이 브라우저에 하나). 저장소가 없는 환경이면 null */
+export function modelSkipMemory() {
+  if (!skipMemory && typeof localStorage !== "undefined") skipMemory = createModelSkipMemory({ storage: localStorage });
+  return skipMemory;
+}
 
 /** "gemini" | "openai" | "none" */
 export function providerOf(config) {
@@ -17,22 +25,23 @@ export function canTranscribeAudio(config) {
   return providerOf(config) === "gemini";
 }
 
-/** 프롬프트로 JSON 글을 받는다. 돌려주는 값: { modelId, text } */
+/** 프롬프트로 JSON 글을 받는다. 돌려주는 값: { modelId, text, finishReason } */
 export async function generateJson({ config, prompt, signal, onLog, onModelUsed }) {
   const provider = providerOf(config);
   if (provider === "gemini") {
     return await callGeminiWithFallback({
       apiKey: config.apiKey,
-      models: geminiModelCandidates(config),
+      models: geminiModelCandidates({ ...config, task: "analysis" }),
       prompt,
       json: true,
       signal,
       onLog,
-      onModelUsed
+      onModelUsed,
+      skipMemory: modelSkipMemory()
     });
   }
   if (provider === "openai") {
-    return await callLLMWithFallback({
+    const res = await callLLMWithFallback({
       baseUrl: config.baseUrl,
       apiKey: config.apiKey,
       localProxyAvailable: config.localProxyAvailable,
@@ -44,24 +53,29 @@ export async function generateJson({ config, prompt, signal, onLog, onModelUsed 
       onLog,
       onModelUsed
     });
+    return { finishReason: "", ...res };
   }
   throw new Error("API 키가 없습니다. 연결 설정에서 키를 넣어 주세요.");
 }
 
-/** 녹음을 Gemini에 보내 "[mm:ss] 화자1: 발언" 형식의 대본을 받는다. */
-export async function transcribeRecording({ config, blob, memo = "", mission = null, signal, onLog, onModelUsed }) {
+/**
+ * 녹음 조각 하나를 Gemini에 보내 "[mm:ss] 화자1: 발언" 형식의 대본을 받는다.
+ * previousLines: 앞 조각 대본의 마지막 줄들(화자 라벨을 이어 쓰게 함). 첫 조각이면 빈 배열.
+ */
+export async function transcribeSegment({ config, blob, mission = null, previousLines = [], overlapSec = 0, signal, onLog, onModelUsed }) {
   if (!canTranscribeAudio(config)) throw new Error("녹음 받아적기는 Gemini 키로만 할 수 있습니다.");
   const { audio, cleanup } = await prepareGeminiAudio({ apiKey: config.apiKey, blob, signal, onLog });
   try {
     const { text, modelId } = await callGeminiWithFallback({
       apiKey: config.apiKey,
-      models: geminiModelCandidates(config),
-      prompt: buildAudioTranscriptPrompt({ memo, mission }),
+      models: geminiModelCandidates({ ...config, task: "transcribe" }),
+      prompt: buildAudioTranscriptPrompt({ mission, previousLines, overlapSec }),
       audio,
       json: false,
       signal,
       onLog,
-      onModelUsed
+      onModelUsed,
+      skipMemory: modelSkipMemory()
     });
     return { modelId, text: cleanTranscriptText(text) };
   } finally {
@@ -78,7 +92,7 @@ export function cleanTranscriptText(text) {
     .trim();
 }
 
+/** 게이트웨이 연결 확인. Gemini 키는 요청 수를 아끼려고 미리 확인하지 않는다(첫 호출에서 알게 됨). */
 export async function runDiagnostics({ config, onProgress, directMode }) {
-  if (providerOf(config) === "gemini") return await runGeminiDiagnostics({ apiKey: config.apiKey, onProgress });
   return await runGatewayDiagnostics({ baseUrl: config.baseUrl, apiKey: config.apiKey, onProgress, directMode });
 }

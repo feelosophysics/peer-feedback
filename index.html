@@ -30,7 +30,7 @@
       </div>
     </section>
 
-    <!-- 지난 작업: 대본 백업이나 보관 녹음이 남아 있을 때 -->
+    <!-- 지난 작업: 정리하다 만 대화나 보관 녹음이 남아 있을 때 -->
     <section id="resumeBanner" class="notice hidden" aria-live="polite">
       <div class="notice-title">지난 작업이 남아 있어요</div>
       <p id="resumeDesc" class="notice-desc"></p>
@@ -45,18 +45,23 @@
     <!-- 1. 처음 화면: 한 가지 행동 -->
     <main id="screenHome" class="screen" data-screen="home">
       <div class="hero">
-        <h1 class="hero-title">대화를 녹음하면<br />서로에게 남길 피드백 초안을 만들어요</h1>
-        <p class="hero-sub">녹음 → 대본 → 초안 두 개(평가자 → 피평가자, 피평가자 → 평가자)</p>
+        <h1 class="hero-title">대화를 녹음하면<br />서로에게 남길 피드백 초안과<br />내 말하기 돌아보기를 만들어요</h1>
+        <p class="hero-sub">녹음 → 자동으로 받아적기 → 초안 두 개 + 대화 돌아보기</p>
         <button id="btnStartRec" class="btn-record" type="button">● 녹음 시작</button>
         <p class="hero-note">녹음 전에 상대에게 녹음한다고 알려 주세요.</p>
       </div>
       <div class="hero-alt">
-        <span>이미 대본이나 녹음 파일이 있나요?</span>
-        <button id="btnPasteTranscript" class="btn-link" type="button">대본 붙여넣기</button>
-        <span aria-hidden="true">·</span>
+        <span>이미 녹음 파일이 있나요?</span>
         <button id="btnImportFile" class="btn-link" type="button">녹음 파일 불러오기</button>
         <input id="audioFileInput" type="file" accept="audio/*,.m4a,.mp3,.webm,.wav,.ogg" class="hidden" />
       </div>
+      <section class="card sub-card history-card">
+        <div class="card-header">
+          <h2 class="card-title">내 분석 기록 <span class="help-text">대화마다 나에 대한 관찰만 이 브라우저에 남아요</span></h2>
+          <button id="btnExportHabits" class="btn-secondary btn-sm" type="button">내 분석 내보내기</button>
+        </div>
+        <div id="historyBox"></div>
+      </section>
     </main>
 
     <!-- 2. 녹음 중 -->
@@ -82,13 +87,15 @@
       </div>
     </main>
 
-    <!-- 3. 대본 확인 -->
-    <main id="screenReview" class="screen hidden" data-screen="review">
+    <!-- 3. 정리 중: 조각별 받아적기 → 초안·분석 -->
+    <main id="screenProcess" class="screen hidden" data-screen="process">
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">대본</h2>
-          <span id="transcriptSourceBadge" class="approx-badge hidden"></span>
+          <h2 class="card-title">대화 정리</h2>
         </div>
+        <p id="processSummary" class="help-text"></p>
+        <ol id="segmentList" class="seg-list"></ol>
+        <p id="analysisStep" class="seg-item"></p>
 
         <div id="busyBox" class="busy-box hidden" aria-live="polite">
           <span class="spinner" aria-hidden="true"></span>
@@ -96,140 +103,92 @@
           <button id="btnCancelBusy" class="btn-ghost btn-sm" type="button">취소</button>
         </div>
 
-        <div id="transcribeHint" class="hint-box hidden">
-          <span id="transcribeHintText"></span>
-          <span class="hint-actions">
-            <button id="btnTranscribe" class="btn-secondary btn-sm" type="button">Gemini로 받아적기</button>
-            <button id="btnHintSettings" class="btn-secondary btn-sm hidden" type="button">Gemini 키 연결</button>
-          </span>
+        <div id="processActions" class="action-row hidden">
+          <button id="btnRetryFailed" class="btn-primary hidden" type="button">실패한 조각 다시 받아적기</button>
+          <button id="btnContinuePartial" class="btn-secondary hidden" type="button">빠진 조각 없이 계속</button>
+          <button id="btnRetryAnalysis" class="btn-primary hidden" type="button">초안·분석 다시 시도</button>
+          <button id="btnUseSpeechText" class="btn-secondary hidden" type="button">Chrome 받아적기 글로 계속</button>
+          <button id="btnHintSettings" class="btn-secondary hidden" type="button">키 연결</button>
         </div>
-
-        <textarea id="liveTranscriptTextarea" class="transcript-area" placeholder="대본을 붙여넣으세요. 화자가 구분된 대본(예: &quot;[00:28] 화자1: 발언&quot;, &quot;35:44 - 36:34 / Speaker 1 / 발언&quot;)이면 한 줄 형식으로 정리하고, 키 없이도 대화 돌아보기를 바로 보여 줍니다."></textarea>
-        <p id="speechBackupNote" class="help-text hidden">Chrome 받아적기 대본도 따로 남겨 두었어요. <button id="btnUseSpeechBackup" class="btn-link" type="button">그 대본으로 바꾸기</button></p>
+        <p id="webLlmFallback" class="help-text hidden">API로 초안을 만들지 못했어요. 대본과 작성 규칙을 합쳐
+          <button id="btnCopyWebLlmPrompt" class="btn-link" type="button">웹 LLM용 메시지 복사</button>해 채팅창에 붙여넣을 수 있어요.</p>
 
         <div id="currentRecordingBox" class="kept-audio-list"></div>
       </div>
-
-      <!-- 화자 라벨 대본이면 키 없이 바로 계산해 보여 주는 돌아보기 -->
-      <section id="labeledCard" class="card labeled-card hidden">
-        <div class="card-header">
-          <h2 class="card-title">대화 돌아보기 <span class="help-text">나만 보는 참고 · 키 없이 브라우저에서 계산</span></h2>
-          <span id="labeledBasisBadge" class="approx-badge">시간 기준</span>
-        </div>
-        <p id="labeledSummary" class="help-text"></p>
-        <div class="labeled-roles">
-          <div class="refl-head">
-            <span class="refl-title">화자별 역할</span>
-            <span class="help-text">질문(물음표)이 많은 사람을 평가자로 짐작했습니다. 다르면 바꿔 주세요.</span>
-          </div>
-          <div id="labeledRoleList" class="labeled-role-list"></div>
-          <button id="btnLabeledSwap" class="btn-secondary btn-sm" type="button">⇄ 평가자 ↔ 피평가자 바꾸기</button>
-        </div>
-        <div id="labeledTimeIssues" class="labeled-issues hidden"></div>
-        <div id="labeledReport" class="reflection-body"></div>
-      </section>
-
-      <div class="card">
-        <div class="card-header">
-          <h2 class="card-title">초안 만들기</h2>
-        </div>
-        <input id="missionMemoInput" type="text" aria-label="메모 (선택)" placeholder="메모 (선택) · 상대 이름이나 덧붙일 맥락 한 줄 — 이름을 적으면 초안에서 불러 줘요" />
-        <div class="action-row">
-          <button id="btnGenerate" class="btn-primary btn-lg" type="button">초안 만들기</button>
-        </div>
-        <p class="help-text">말투·분량·체크 항목은 초안을 본 뒤 '다듬기'에서 바꿀 수 있어요. 키가 없다면
-          <button id="btnCopyWebLlmPrompt" class="btn-link" type="button" title="키 없이 웹 LLM 채팅창에 붙여넣을 수 있게 대본과 작성 규칙을 합쳐 복사합니다.">웹 LLM용 메시지 복사</button></p>
-      </div>
     </main>
 
-    <!-- 4. 결과 -->
+    <!-- 4. 결과: 초안 / 대화 돌아보기 (탭 전환에는 모델 호출이 없다) -->
     <main id="screenResult" class="screen hidden" data-screen="result">
       <div class="nav-row">
-        <button id="btnBackToReview" class="btn-ghost btn-sm" type="button">← 대본으로</button>
+        <div class="tabs" role="tablist" aria-label="결과 보기">
+          <button id="tabDrafts" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="panelDrafts">초안</button>
+          <button id="tabReflection" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panelReflection">대화 돌아보기</button>
+        </div>
         <button id="btnNewSession" class="btn-ghost btn-sm" type="button">새 대화 시작</button>
       </div>
 
-      <div class="grid-2">
-        <div class="draft-card">
-          <div class="draft-header">
-            <h3 class="draft-title">평가자 → 피평가자</h3>
-            <button id="btnCopyReviewer" class="btn-primary btn-sm" type="button">복사</button>
-          </div>
-          <textarea id="reviewerDraftTextarea" class="draft-textarea" placeholder="평가자가 피평가자에게 남길 피드백 초안"></textarea>
-          <div class="draft-footer"><span id="reviewerCharCount">0/2000자</span></div>
-        </div>
-        <div class="draft-card">
-          <div class="draft-header">
-            <h3 class="draft-title">피평가자 → 평가자</h3>
-            <button id="btnCopyReviewee" class="btn-primary btn-sm" type="button">복사</button>
-          </div>
-          <textarea id="revieweeDraftTextarea" class="draft-textarea" placeholder="피평가자가 평가자에게 남길 피드백 초안"></textarea>
-          <div class="draft-footer"><span id="revieweeCharCount">0/2000자</span></div>
-        </div>
-      </div>
-      <p class="help-text center">붙여넣기 전에 직접 읽고 다듬어 주세요. <span id="resultModelNote"></span></p>
-
-      <details id="refineCard" class="card sub-card">
-        <summary class="card-title">다듬기 · 말투 · 분량 · 대화 포인트</summary>
-        <div class="grid-2">
-          <div class="field">
-            <label for="toneSelect">말투</label>
-            <select id="toneSelect">
-              <option value="warm_casual" selected>다정한 대화체 (기본)</option>
-              <option value="polite_haeyo">정중한 해요체</option>
-              <option value="plain_bullets">담백한 개조식</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="lengthSelect">분량</label>
-            <select id="lengthSelect">
-              <option value="short">짧게 (약 300자)</option>
-              <option value="medium" selected>기본 (대화 근거만큼 · 약 400–900자)</option>
-              <option value="long">길게 (2000자 이내 상세)</option>
-            </select>
-          </div>
-        </div>
-        <div class="field">
-          <label for="checklistInput">대화에서 다뤘는지 돌아보고 싶은 것 <span class="help-text">(선택 · 한 줄에 하나 · 바꾸면 대본부터 다시 분석해요)</span></label>
-          <textarea id="checklistInput" rows="2" placeholder="예: 예외 처리를 왜 그렇게 했는지 묻기"></textarea>
-        </div>
+      <section id="panelDrafts" role="tabpanel" aria-labelledby="tabDrafts">
         <div class="role-banner">
           <div class="role-info">
-            <div><strong>화자 A:</strong> <span id="roleSpeakerA">-</span></div>
-            <div><strong>화자 B:</strong> <span id="roleSpeakerB">-</span></div>
+            <div id="roleLineA">-</div>
+            <div id="roleLineB">-</div>
           </div>
-          <button id="btnSwapRoles" class="btn-secondary btn-sm" type="button">⇄ 평가자 ↔ 피평가자 바꾸고 다시 쓰기</button>
+          <button id="btnSwapRoles" class="btn-secondary btn-sm" type="button" title="이름표만 바꿉니다. 모델을 다시 부르지 않아요.">⇄ 역할 바꾸기</button>
         </div>
-        <p class="help-text">반영할 포인트를 고르거나 추가한 뒤 '이 조건으로 다시 쓰기'를 누르세요.</p>
-        <div id="pointsList" class="points-list"></div>
-        <div class="input-row">
-          <select id="customPointSpeaker" class="select-narrow" aria-label="추가할 포인트의 화자">
-            <option value="평가자">평가자</option>
-            <option value="피평가자">피평가자</option>
-            <option value="공통">공통</option>
-          </select>
-          <select id="customPointKind" class="select-narrow" aria-label="추가할 포인트의 종류">
-            <option value="설명">설명</option>
-            <option value="질문">질문</option>
-            <option value="함께 해결">함께 해결</option>
-            <option value="배운 점">배운 점</option>
-            <option value="개선">개선</option>
-            <option value="여담">여담</option>
-          </select>
-          <input id="customPointInput" type="text" placeholder="추가할 포인트를 적고 Enter" />
-          <button id="btnAddCustomPoint" class="btn-secondary" type="button">추가</button>
+        <div class="grid-2">
+          <div class="draft-card">
+            <div class="draft-header">
+              <h3 id="draftTitleA" class="draft-title">-</h3>
+              <button id="btnCopyDraftA" class="btn-primary btn-sm" type="button">복사</button>
+            </div>
+            <textarea id="draftTextareaA" class="draft-textarea"></textarea>
+            <div class="draft-footer"><span id="draftCountA">0/2000자</span></div>
+          </div>
+          <div class="draft-card">
+            <div class="draft-header">
+              <h3 id="draftTitleB" class="draft-title">-</h3>
+              <button id="btnCopyDraftB" class="btn-primary btn-sm" type="button">복사</button>
+            </div>
+            <textarea id="draftTextareaB" class="draft-textarea"></textarea>
+            <div class="draft-footer"><span id="draftCountB">0/2000자</span></div>
+          </div>
         </div>
-        <div class="action-row">
-          <button id="btnRegenerateDrafts" class="btn-primary" type="button">이 조건으로 다시 쓰기</button>
-        </div>
-      </details>
+        <p class="help-text center">붙여넣기 전에 직접 읽고 다듬어 주세요. <span id="resultModelNote"></span></p>
 
-      <details id="reflectionCard" class="card sub-card" open>
-        <summary class="card-title">대화 돌아보기 <span class="help-text">나만 보는 참고 · 초안에는 들어가지 않습니다</span></summary>
-        <span id="reflectionBadge" class="approx-badge">문맥 추정 · 근사치</span>
-        <p id="reflectionNote" class="help-text">대본에는 화자 표시가 없어서 모델이 문맥으로 화자·질문·미션 관련도를 추정했고, 숫자는 브라우저가 글자 수(공백 제외)로 셌습니다. 다음 평가를 준비할 때 흐름을 훑어보는 용도로만 쓰세요.</p>
-        <div id="reflectionBody" class="reflection-body"></div>
-      </details>
+        <details id="refineCard" class="card sub-card">
+          <summary class="card-title">말투 · 분량 바꿔 다시 쓰기</summary>
+          <div class="grid-2">
+            <div class="field">
+              <label for="toneSelect">말투</label>
+              <select id="toneSelect">
+                <option value="warm_casual" selected>다정한 대화체 (기본)</option>
+                <option value="polite_haeyo">정중한 해요체</option>
+                <option value="plain_bullets">담백한 개조식</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="lengthSelect">분량</label>
+              <select id="lengthSelect">
+                <option value="short">짧게 (약 300자)</option>
+                <option value="medium" selected>기본 (대화 근거만큼 · 약 400–900자)</option>
+                <option value="long">길게 (2000자 이내 상세)</option>
+              </select>
+            </div>
+          </div>
+          <p id="refineNote" class="help-text">처음 분석에서 뽑아 둔 대화 포인트로 다시 씁니다(호출 1번).</p>
+          <div class="action-row">
+            <button id="btnRegenerateDrafts" class="btn-primary" type="button">이 조건으로 다시 쓰기</button>
+          </div>
+        </details>
+      </section>
+
+      <section id="panelReflection" class="hidden" role="tabpanel" aria-labelledby="tabReflection">
+        <div id="reflectionBody" class="card reflection-body"></div>
+        <details id="transcriptDetails" class="card sub-card">
+          <summary class="card-title">대본 보기 <span class="help-text">읽기 전용</span></summary>
+          <div id="transcriptBox"></div>
+        </details>
+      </section>
     </main>
 
     <footer class="app-footer">
@@ -237,7 +196,7 @@
         <summary>기록 · 데이터 관리</summary>
         <div class="audit-bar">
           <span>모델: <span id="statUsedModel" class="footer-stat-val">-</span></span>
-          <button id="btnPurgeAll" class="btn-danger-outline btn-sm" type="button">전체 즉시 파기 (대본·녹음·키)</button>
+          <button id="btnPurgeAll" class="btn-danger-outline btn-sm" type="button">전체 즉시 파기 (대본·녹음·내 분석 기록·키)</button>
         </div>
         <div id="keptAudioList" class="kept-audio-list"></div>
         <div class="audit-log-head">상세 로그 (<span id="auditLogCount">0</span>)</div>
@@ -263,7 +222,7 @@
       <input id="apiKeyInput" type="password" placeholder="Gemini API 키 붙여넣기" autocomplete="off" aria-label="API 키" />
       <button id="btnToggleKey" class="btn-ghost btn-sm" type="button">보기</button>
     </div>
-    <p id="keyHint" class="help-text">붙여넣으면 바로 연결을 확인해요. 키는 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>에서 만들어요.</p>
+    <p id="keyHint" class="help-text">키는 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>에서 만들어요. 요청 수를 아끼려고 미리 확인하지 않고, 첫 정리 때 확인돼요.</p>
     <div id="diagnosticsResultBox" class="diag-box hidden" aria-live="polite"></div>
 
     <div class="settings-links">
@@ -289,7 +248,7 @@
       <p id="qrKeyStatus" class="qr-key-status" aria-live="polite"></p>
     </div>
 
-    <details class="sub-details settings-advanced">
+    <details id="advancedDetails" class="sub-details settings-advanced">
       <summary>고급</summary>
       <div class="sub-details-body">
         <label class="checkbox-label">
@@ -304,11 +263,12 @@
           <label for="modelSelect">모델</label>
           <select id="modelSelect"></select>
           <input id="customModelInput" class="hidden" type="text" placeholder="예: gemini-4-neon" />
-          <span id="modelSyncStatus" class="help-text">키를 연결하면 이 키로 쓸 수 있는 전체 모델 목록을 받아요.</span>
+          <span id="modelSyncStatus" class="help-text">'모델 목록 받기'를 누르면 이 키로 쓸 수 있는 모델을 보여 줘요.</span>
         </div>
         <div class="action-row">
-          <button id="btnDiagnoseGateway" class="btn-secondary btn-sm" type="button">연결 다시 확인</button>
-          <button id="btnSyncModels" class="btn-secondary btn-sm" type="button">모델 목록 다시 받기</button>
+          <button id="btnDiagnoseGateway" class="btn-secondary btn-sm hidden" type="button">게이트웨이 연결 확인</button>
+          <button id="btnSyncModels" class="btn-secondary btn-sm" type="button">모델 목록 받기</button>
+          <button id="btnClearModelSkips" class="btn-secondary btn-sm" type="button" title="하루 한도·없는 모델로 기억해 건너뛰던 모델을 다시 시도합니다.">건너뛰는 모델 잊기</button>
           <button id="btnClearKey" class="btn-danger-outline btn-sm" type="button">저장된 키·주소 삭제</button>
         </div>
       </div>

@@ -159,24 +159,39 @@ export function parseModelJson(rawText) {
 }
 
 /**
- * JSON 전체를 읽지 못했을 때(응답이 길이 한도에서 잘린 경우 등) 맨 앞의 두 초안만이라도 건진다.
- * 둘 다 없으면 null.
+ * JSON 전체를 읽지 못했을 때(응답이 길이 한도에서 잘린 경우 등) 맨 앞의 초안만이라도 건진다.
+ * 초안 형식: "drafts": [{ "from": "화자1", "to": "화자2", "text": "..." }, ...]. 하나도 없으면 null.
  */
 export function salvageDraftsFromText(rawText) {
   const text = String(rawText || "");
-  const pick = (key) => {
-    const m = text.match(new RegExp(`"${key}"\\s*:\\s*("(?:\\\\.|[^"\\\\])*")`));
-    if (!m) return "";
+  const re = /"from"\s*:\s*"([^"]*)"\s*,\s*"to"\s*:\s*"([^"]*)"\s*,\s*"text"\s*:\s*("(?:\\.|[^"\\])*")/g;
+  const drafts = [];
+  for (const m of text.matchAll(re)) {
     try {
-      return JSON.parse(m[1]);
+      drafts.push({ from: m[1], to: m[2], text: JSON.parse(m[3]) });
     } catch {
-      return "";
+      // 문자열이 끝나기 전에 잘렸으면 그 초안은 버린다
     }
-  };
-  const reviewerToRevieweeDraft = pick("reviewerToRevieweeDraft");
-  const revieweeToReviewerDraft = pick("revieweeToReviewerDraft");
-  if (!reviewerToRevieweeDraft && !revieweeToReviewerDraft) return null;
-  return { reviewerToRevieweeDraft, revieweeToReviewerDraft, salvaged: true };
+  }
+  return drafts.length ? { drafts, salvaged: true } : null;
+}
+
+/**
+ * 모델이 준 초안을 화자 쌍마다 하나로 맞춘다. 두 사람이면 a→b, b→a 순서로 두 개를 돌려준다(없는 쪽은 빈 글).
+ * speakers: 대본에 나온 화자 라벨(앞의 두 사람만 씀)
+ */
+export function normalizeDrafts(rawDrafts, speakers = []) {
+  const list = (Array.isArray(rawDrafts) ? rawDrafts : []).map((d) => ({
+    from: String(d?.from || "").replace(/^(?:speaker|화자)\s*(\d+)$/i, "화자$1").trim(),
+    to: String(d?.to || "").replace(/^(?:speaker|화자)\s*(\d+)$/i, "화자$1").trim(),
+    text: sanitizeDraftText(d?.text)
+  }));
+  const [a, b] = speakers.length >= 2 ? speakers : ["화자1", "화자2"];
+  const find = (from, to) => list.find((d) => d.from === from && d.to === to)?.text || "";
+  return [
+    { from: a, to: b, text: find(a, b) || list[0]?.text || "" },
+    { from: b, to: a, text: find(b, a) || (list[1] && list[1].text !== list[0]?.text ? list[1].text : "") }
+  ];
 }
 
 /**

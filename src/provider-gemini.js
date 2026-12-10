@@ -1,6 +1,12 @@
 // Gemini 공식 API(generativelanguage.googleapis.com)를 브라우저에서 직접 부른다.
 // 녹음(webm 등)을 WAV로 바꾸지 않고 그대로 인라인으로 보내, 화자를 구분한 대본을 받는다.
-import { GEMINI_AUTO_MODELS, GEMINI_INLINE_LIMIT_BYTES } from "./constants.js";
+import {
+  GEMINI_ANALYSIS_MODELS,
+  GEMINI_INLINE_LIMIT_BYTES,
+  GEMINI_MIN_CALL_GAP_MS,
+  GEMINI_TRANSCRIBE_MODELS
+} from "./constants.js";
+import { classifyLimitError } from "./model-limits.js";
 import { blobToBase64 } from "./audio.js";
 import {
   formatBytes,
@@ -64,9 +70,10 @@ export function pickGeminiModels(rawModels = []) {
         isGatewayChatModelAllowed(id) &&
         !/live|translate|thinking-exp|learnlm|image|robotics|omni/i.test(id)
     );
+  const autoList = [...new Set([...GEMINI_TRANSCRIBE_MODELS, ...GEMINI_ANALYSIS_MODELS])];
   const autoRank = (id) => {
-    const i = GEMINI_AUTO_MODELS.indexOf(id);
-    return i < 0 ? GEMINI_AUTO_MODELS.length : i;
+    const i = autoList.indexOf(id);
+    return i < 0 ? autoList.length : i;
   };
   const version = (id) => {
     const v = parseGeminiVersion(id);
@@ -81,38 +88,38 @@ export function pickGeminiModels(rawModels = []) {
   );
 }
 
-/** 자동이면 기본 → 예비 모델 순서로, 직접 고른 모델이면 그 모델만 쓴다(다른 체급으로 몰래 바꾸지 않는다). */
-export function geminiModelCandidates({ selectedModel = "auto", customModel = "", syncedModels = [] }) {
+/**
+ * 자동이면 작업(task: "transcribe" | "analysis")에 맞는 모델 순서를, 직접 고른 모델이면 그 모델만 쓴다
+ * (다른 체급으로 몰래 바꾸지 않는다).
+ */
+export function geminiModelCandidates({ selectedModel = "auto", customModel = "", task = "analysis" } = {}) {
   if (selectedModel === "__custom__") {
     const custom = String(customModel || "").trim().replace(/^models\//, "");
     if (!custom) throw new Error("직접 입력할 모델 ID를 적어주세요.");
     return [custom];
   }
   if (!selectedModel || selectedModel === "auto") {
-    // 키의 모델 목록을 받아 두었으면 그 키로 쓸 수 없는 예비 모델은 미리 뺀다(하나도 안 남으면 그대로 둔다).
-    const available = Array.isArray(syncedModels) && syncedModels.length
-      ? GEMINI_AUTO_MODELS.filter((id) => syncedModels.includes(id))
-      : [];
-    return available.length ? available : [...GEMINI_AUTO_MODELS];
+    return [...(task === "transcribe" ? GEMINI_TRANSCRIBE_MODELS : GEMINI_ANALYSIS_MODELS)];
   }
   return [selectedModel];
-}
-
-/** 자동 목록의 3번째 이후(3.6 flash 등) 모델인지: 받아적기 품질이 떨어질 수 있어 화면에 알린다. */
-export function isLowerTierGeminiModel(modelId) {
-  return GEMINI_AUTO_MODELS.indexOf(modelId) >= 2;
 }
 
 async function readError(res) {
   const raw = await res.text();
   let message = raw.slice(0, 260);
   let reason = "";
+  let quotaIds = [];
   let retryAfterMs = parseRetryAfter(res.headers?.get?.("retry-after"));
   try {
     const data = JSON.parse(raw);
     message = data?.error?.message || message;
     const details = data?.error?.details || [];
     reason = details.map((d) => d.reason).filter(Boolean).join(",");
+    // 429 본문의 QuotaFailure에서 걸린 한도 이름(예: ...PerDayPerProjectPerModel-FreeTier)을 모은다.
+    quotaIds = details
+      .flatMap((d) => (Array.isArray(d.violations) ? d.violations : []))
+      .map((v) => [v.quotaId, v.quotaMetric].filter(Boolean).join(" "))
+      .filter(Boolean);
     // 429 본문의 RetryInfo("37s")도 기다릴 시간으로 쓴다.
     const retryInfo = details.find((d) => typeof d.retryDelay === "string");
     if (retryAfterMs == null && retryInfo) retryAfterMs = parseRetryAfter(retryInfo.retryDelay.replace(/s$/, ""));
@@ -122,6 +129,7 @@ async function readError(res) {
   const err = new Error(`HTTP ${res.status}: ${message}`);
   err.status = res.status;
   err.reason = reason;
+  err.quotaIds = quotaIds;
   err.serverMessage = message;
   err.retryAfterMs = retryAfterMs;
   return err;
@@ -188,15 +196,39 @@ export async function geminiGenerate({ apiKey, model, body, signal, fetchImpl = 
   return extractGeminiText(await res.json());
 }
 
-// 붐빔(429·5xx)은 대개 잠깐 뒤 풀리므로 같은 모델로 이 간격을 두고 다시 보낸다.
-export const GEMINI_RETRY_DELAYS_MS = [2000, 6000, 15000];
-// 서버가 이보다 오래 기다리라고 하면(일일 한도 등) 기다리지 않고 다음 모델로 넘어간다.
-const MAX_RETRY_WAIT_MS = 30000;
+// 붐빔(5xx)과 분당 한도(429)는 대개 잠깐 뒤 풀리므로 같은 모델로 이 간격을 두고 다시 보낸다.
+export const GEMINI_RETRY_DELAYS_MS = [3000, 10000, 30000];
+// 분당 한도는 1분 안에 풀리므로 서버가 그만큼 기다리라고 해도 기다린다. 이보다 길면 다음 모델로 넘어간다.
+const MAX_RETRY_WAIT_MS = 65000;
 const RETRYABLE_STATUSES = [429, 500, 502, 503, 504];
 
 /**
- * 후보 모델을 차례로 시도한다. 붐비면(429·5xx) 같은 모델로 잠시 뒤 다시 보내고,
- * 그래도 안 되거나 모델이 없으면(404) 다음 모델로 넘어간다. 키·요청 자체의 문제는 바로 알린다.
+ * 같은 모델을 너무 자주 부르지 않게 호출 사이 간격을 둔다(무료 등급 분당 요청 한도).
+ * 모델마다 따로 센다. 탭 하나 안에서만 기억한다.
+ */
+export function createCallPacer({ minGapMs = GEMINI_MIN_CALL_GAP_MS, now = () => Date.now() } = {}) {
+  const last = new Map();
+  return {
+    async wait(model, { signal, sleepImpl = sleep, onWait } = {}) {
+      const prev = last.get(model);
+      const gap = prev === undefined ? 0 : prev + minGapMs - now();
+      if (gap > 0) {
+        onWait?.(gap);
+        await sleepImpl(gap, signal);
+      }
+      last.set(model, now());
+    }
+  };
+}
+
+const defaultPacer = createCallPacer();
+
+/**
+ * 후보 모델을 차례로 시도한다.
+ * - 붐비거나 분당 한도(429·5xx)면 같은 모델로 기다렸다 다시 보낸다.
+ * - 하루 한도(429 PerDay)나 없는 모델(404)이면 skipMemory에 기억하고 바로 다음 모델로 넘어간다.
+ * - 키·요청 자체의 문제는 바로 알린다.
+ * 돌려주는 값: { modelId, text, finishReason }
  */
 export async function callGeminiWithFallback({
   apiKey,
@@ -208,6 +240,8 @@ export async function callGeminiWithFallback({
   signal,
   onLog,
   onModelUsed,
+  skipMemory = null,
+  pacer = defaultPacer,
   retryDelaysMs = GEMINI_RETRY_DELAYS_MS,
   sleepImpl = sleep,
   fetchImpl = fetch
@@ -215,39 +249,62 @@ export async function callGeminiWithFallback({
   if (!apiKey) throw new Error("Gemini 키를 먼저 넣어 주세요.");
   const body = buildGeminiRequest({ prompt, audio, json, maxOutputTokens });
   const errors = [];
-  for (const [i, model] of models.entries()) {
-    // 첫 모델은 끝까지 기다려 보고, 예비 모델은 한 번만 다시 보내 전체 대기를 줄인다.
-    const delays = i === 0 ? retryDelaysMs : retryDelaysMs.slice(0, 1);
+  const usable = skipMemory ? skipMemory.filter(models) : [...models];
+  for (const skipped of models.filter((m) => !usable.includes(m))) {
+    const memo = skipMemory.get(skipped);
+    errors.push(`${skipped}: ${memo?.reason === "daily" ? "오늘 무료 한도를 다 씀" : "이 키로 쓸 수 없는 모델"} (건너뜀)`);
+  }
+  for (const [i, model] of usable.entries()) {
+    const isLast = i === usable.length - 1;
     for (let attempt = 0; ; attempt++) {
       try {
+        await pacer?.wait(model, {
+          signal,
+          sleepImpl,
+          onWait: (ms) => onLog?.(`${model}: 분당 한도를 넘지 않게 ${Math.ceil(ms / 1000)}초 기다립니다.`, "info")
+        });
         const { text, finishReason } = await geminiGenerate({ apiKey, model, body, signal, fetchImpl });
         if (finishReason === "MAX_TOKENS") onLog?.(`${model}: 응답이 길이 한도에서 잘렸습니다.`, "warn");
         onModelUsed?.(model);
-        return { modelId: model, text };
+        return { modelId: model, text, finishReason };
       } catch (rawErr) {
         const err = friendlyGeminiError(rawErr);
         if (err.name === "AbortError" || err !== rawErr) throw err;
-        if (RETRYABLE_STATUSES.includes(err.status) && attempt < delays.length) {
-          const wait = Math.max(delays[attempt], err.retryAfterMs ?? 0);
+        const limit = skipMemory ? skipMemory.remember(model, err) : classifyLimitError(err);
+        if (limit) {
+          errors.push(`${model}: ${describeHttpError(err)}`);
+          const why = limit === "daily" ? "오늘 무료 한도를 다 써서 태평양 자정까지 건너뜀" : "이 키로 쓸 수 없는 모델이라 앞으로 건너뜀";
+          onLog?.(`${model}: ${why}${isLast ? "" : " → 다음 모델로"}`, "warn");
+          break;
+        }
+        if (RETRYABLE_STATUSES.includes(err.status) && attempt < retryDelaysMs.length) {
+          const wait = Math.max(retryDelaysMs[attempt], err.retryAfterMs ?? 0);
           if (wait <= MAX_RETRY_WAIT_MS) {
             onLog?.(
-              `${model} 실패(${describeHttpError(err)}) → ${Math.round(wait / 1000)}초 뒤 다시 시도 (${attempt + 1}/${delays.length})`,
+              `${model} 실패(${describeHttpError(err)}) → ${Math.round(wait / 1000)}초 뒤 같은 모델로 다시 시도 (${attempt + 1}/${retryDelaysMs.length})`,
               "warn"
             );
             await sleepImpl(wait, signal);
             continue;
           }
         }
-        if (err.status === 404 || RETRYABLE_STATUSES.includes(err.status)) {
+        if (RETRYABLE_STATUSES.includes(err.status)) {
           errors.push(`${model}: ${describeHttpError(err)}`);
-          onLog?.(`${model} 실패(${describeHttpError(err)})${i < models.length - 1 ? " → 다음 모델로 시도" : ""}`, "warn");
+          onLog?.(`${model} 실패(${describeHttpError(err)})${isLast ? "" : " → 다음 모델로 시도"}`, "warn");
           break;
         }
         throw err;
       }
     }
   }
-  throw new Error(`Gemini 모델 호출에 모두 실패했습니다.\n- ${errors.join("\n- ")}`);
+  const release = skipMemory?.earliestRelease(models);
+  const err = new Error(
+    skipMemory && skipMemory.filter(models).length === 0 && release
+      ? `오늘 쓸 수 있는 무료 한도를 모두 썼어요. ${new Date(release).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" })}에 다시 풀려요.\n- ${errors.join("\n- ")}`
+      : `Gemini 모델 호출에 모두 실패했습니다.\n- ${errors.join("\n- ")}`
+  );
+  err.allModelsFailed = true;
+  throw err;
 }
 
 /** 녹음 Blob을 인라인으로 보낼 수 있는 형태로 바꾼다. 너무 크면 이유를 담아 던진다. */
@@ -256,7 +313,7 @@ export async function prepareInlineAudio(blob) {
   if (blob.size > GEMINI_INLINE_LIMIT_BYTES) {
     const err = new Error(
       `녹음(${formatBytes(blob.size)})이 한 번에 보낼 수 있는 크기(${formatBytes(GEMINI_INLINE_LIMIT_BYTES)}, 약 75분)를 넘습니다. ` +
-        "Chrome 받아적기 대본으로 진행하거나, 녹음을 내려받아 Google AI Studio에 직접 올려 받아적은 결과를 붙여넣어 주세요."
+        "조각으로 나눠 보내야 합니다."
     );
     err.isTooLarge = true;
     throw err;
@@ -350,55 +407,5 @@ export async function prepareGeminiAudio({ apiKey, blob, signal, onLog, sleepImp
     if (err.name === "AbortError" || /Gemini 키가 올바르지 않습니다/.test(err.message)) throw err;
     onLog?.(`Files API 업로드 실패 → 녹음을 요청에 직접 담아 보냅니다: ${err.message}`, "warn");
     return { audio: await prepareInlineAudio(blob), cleanup: async () => {} };
-  }
-}
-
-/**
- * 연결 테스트: 모델 목록으로 키를 확인하고, 짧은 글 생성을 한 번 해 본다.
- * status: text_ready | auth_error | network_error | text_probe_failed
- */
-export async function runGeminiDiagnostics({ apiKey, onProgress, fetchImpl = fetch }) {
-  onProgress?.({ step: 1, stepText: "1/2 · Gemini 키 확인 중..." });
-  let syncedModels = [];
-  try {
-    syncedModels = await listGeminiModels({ apiKey, fetchImpl });
-  } catch (err) {
-    const isNet = /연결하지 못했습니다/.test(err.message);
-    return {
-      status: isNet ? "network_error" : "auth_error",
-      syncedModels: [],
-      message: isNet ? "Gemini에 연결하지 못했습니다" : "Gemini 키를 확인해 주세요",
-      detail: err.message,
-      nextAction: isNet ? "인터넷 연결을 확인해 주세요." : "Google AI Studio에서 키를 다시 복사해 붙여넣어 주세요."
-    };
-  }
-  const models = [...GEMINI_AUTO_MODELS];
-  onProgress?.({ step: 2, stepText: `2/2 · 글 생성 점검 중 (${models[0]})...` });
-  try {
-    const { modelId } = await callGeminiWithFallback({
-      apiKey,
-      models,
-      prompt: 'Reply with JSON: {"ok":true}',
-      json: true,
-      // 연결 점검은 분당 요청 수를 아끼려고 기다렸다 다시 보내지 않는다(모델마다 한 번씩만).
-      retryDelaysMs: [],
-      fetchImpl
-    });
-    return {
-      status: "text_ready",
-      syncedModels,
-      textProbeModel: modelId,
-      message: "Gemini에 연결됐어요",
-      detail: `${modelId} · 녹음을 Gemini에 바로 보내 화자를 구분해 받아적습니다.`,
-      nextAction: ""
-    };
-  } catch (err) {
-    return {
-      status: "text_probe_failed",
-      syncedModels,
-      message: "Gemini 글 생성 점검 실패",
-      detail: err.message,
-      nextAction: "잠시 뒤 다시 시도해 주세요. 무료 키는 분당·일일 사용량 한도에 걸렸을 수 있어요."
-    };
   }
 }

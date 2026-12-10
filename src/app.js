@@ -1,51 +1,44 @@
-// 화면 흐름: 처음(home) → 녹음 중(recording) → 대본(review) → 결과(result)
-// - 녹음은 보관함(recordings.js)에 한 파일로 남기고, Gemini 키가 있으면 그 녹음을 보내 화자 라벨 대본을 받는다.
-// - 대본은 붙여넣은 화자 라벨 대본과 같은 경로로 돌아보기를 계산하고, 초안은 대본(글)으로 만든다.
-import { GEMINI_AUTO_CHAIN_TEXT, GEMINI_DEFAULT_BASE_URL, GEMINI_DEFAULT_MODEL } from "./constants.js";
-import { formatLabeledLine, parseLabeledTranscript } from "./transcript.js";
-import { formatBytes, formatDuration, formatMMSS, generateId, isGeminiBaseUrl, normalizeGatewayBaseUrl, parseModelJson, salvageDraftsFromText, sanitizeDraftText } from "./utils.js";
-import { computeFollowUpChains, normalizeCoaching, swapCoachingRoles } from "./coaching.js";
-import { buildFullAnalysisPrompt, buildRefinePrompt, buildWebLlmPrompt, parseChecklistItems } from "./prompts.js";
+// 화면 흐름: 처음(home) → 녹음 중(recording) → 정리 중(process) → 결과(result: 초안 / 대화 돌아보기 탭)
+// - 녹음은 약 20분짜리 조각 파일로 보관함(recordings.js)에 남고, 조각마다 Gemini가 화자를 구분해 받아적는다.
+// - 조각 대본을 하나로 이은 뒤 한 번의 호출로 초안 두 개(화자 기준)와 두 사람의 말하기 관찰을 받는다.
+// - 탭 전환·역할 바꾸기·'나는' 고르기는 모델을 부르지 않고 브라우저에서 다시 그린다.
+import { GEMINI_DEFAULT_BASE_URL, SEGMENT_SECONDS, STORE_HABIT_RECORDS } from "./constants.js";
+import { estimateCallCount, planSegments, swapSectionLabels } from "./chunking.js";
+import { buildAnalysis, buildObservationRecord, recordsToMarkdown, swapRoles } from "./habits.js";
+import { buildTimelineFromMarks } from "./metrics.js";
+import { analyzeConversation, assembleTranscript, numberedTranscriptOf, transcribeSegments } from "./pipeline.js";
+import { buildRefinePrompt, buildWebLlmPrompt } from "./prompts.js";
+import { formatBytes, formatDuration, generateId, isGeminiBaseUrl, normalizeDrafts, normalizeGatewayBaseUrl, parseModelJson } from "./utils.js";
 import {
-  ROLE_OPTIONS,
-  alignTranscriptTimes,
-  buildDialogueReport,
-  buildLabeledUtterances,
-  computeConversationMetrics,
-  computeDialogueMetrics,
-  guessSpeakerRoles,
-  mergeChecklistCoverage,
-  normalizeConversationPoints,
-  numberTranscriptLines,
-  resolveUtterances,
-  splitTranscriptLines,
-  swapSpeakerRoles,
-  swapUtteranceSpeakers
-} from "./metrics.js";
-import {
+  clearIdbStore,
+  clearSessionBackup,
   clearStoredGatewayConfig,
-  clearTranscriptBackup,
-  loadStoredGatewayConfig,
-  loadTranscriptBackup,
+  deleteHabitRecord,
+  listHabitRecords,
   loadMissionPref,
   loadMyRolePref,
+  loadSessionBackup,
+  loadStoredGatewayConfig,
   loadWebSpeechPref,
   openDb,
   recordingFileName,
-  saveStoredGatewayConfig,
+  saveHabitRecord,
   saveMissionPref,
   saveMyRolePref,
-  saveTranscriptBackup,
+  saveSessionBackup,
+  saveStoredGatewayConfig,
   saveWebSpeechPref
 } from "./storage.js";
 import { MISSIONS, findMission } from "./missions.js";
 import { checkLocalProxyHealth, fetchAvailableModels, isHostedHttpsOrigin, resetGatewayFeatureCache } from "./provider-openai.js";
-import { isLowerTierGeminiModel, listGeminiModels } from "./provider-gemini.js";
-import { canTranscribeAudio, generateJson, providerOf, runDiagnostics, transcribeRecording } from "./llm.js";
+import { listGeminiModels } from "./provider-gemini.js";
+import { canTranscribeAudio, generateJson, modelSkipMemory, providerOf, runDiagnostics, transcribeSegment } from "./llm.js";
+import { readAudioDuration, splitAudioFile } from "./audio.js";
 import { createRecordingStore } from "./recordings.js";
 import { createRecorder } from "./recorder.js";
 import { createQrKeySession } from "./qr-key.js";
 import { createQrKeyController } from "./qr-key-ui.js";
+import { renderHistory, renderReflectionView, renderSegmentList, renderTranscriptView } from "./reflection-view.js";
 import {
   addAuditLog,
   appendLiveLine,
@@ -56,12 +49,8 @@ import {
   renderConnectionChip,
   renderDiagnosticsBox,
   renderKeptRecordings,
-  renderLabeledPanel,
   renderMissionOptions,
   renderModelSelectOptions,
-  renderPointsList,
-  renderReflection,
-  renderResults,
   setSpeechBadge,
   showError,
   showScreen,
@@ -70,28 +59,25 @@ import {
 } from "./ui.js";
 
 const el = collectElements();
-const DEFAULT_REFLECTION_BADGE = el.reflectionBadge.textContent;
-const DEFAULT_REFLECTION_NOTE = el.reflectionNote.textContent;
-const SOURCE_LABEL = { speech: "Chrome 받아적기", gemini: "Gemini 받아적기 · 화자 구분", paste: "붙여넣은 대본" };
+// 이보다 긴 녹음 파일을 불러오면 브라우저 메모리를 많이 쓴다고 먼저 알린다(16kHz 한 채널로 풀어도 1시간 약 230MB).
+const IMPORT_MEMORY_WARN_SEC = 90 * 60;
 
 const state = {
   screen: "home",
+  tab: "drafts", // 결과 화면 탭: drafts | reflection
   db: null,
   provider: "gemini", // gemini | gateway (연결 설정에서 고른 쪽)
   directMode: isHostedHttpsOrigin(), // GitHub Pages 등 프록시 없는 HTTPS 페이지: 공급자 API를 직접 부른다
   localProxyAvailable: false,
   syncedModels: [],
   myRole: loadMyRolePref(), // 대화 돌아보기의 '나는 평가자/피평가자'
-  connectionCheck: "", // "" 확인 전 | ok 키 확인됨 | fail 확인 실패
-  timedLines: [], // [{ t: 녹음 경과 초, text }] Chrome 받아적기가 확정한 줄마다 (시간 흐름용)
-  totalActiveSeconds: 0,
-  currentRec: null, // 이번 대화의 녹음 { recId, startedAt, mime, size, durationSec }
-  transcriptSource: "", // speech | gemini | paste
-  transcriptModel: "", // Gemini 대본을 받아적은 모델
-  speechBackupText: "", // Gemini 대본으로 바꾸기 전의 Chrome 받아적기 대본
-  labeled: null, // 화자 라벨 대본을 알아봤을 때: { parsed, roles }
-  finalResult: null,
-  analyzedChecklist: "", // 마지막으로 대본을 분석할 때 쓴 체크 항목
+  connectionCheck: "", // "" 모름 | fail 키가 틀렸다고 확인됨
+  speechLines: [], // 녹음 중 Chrome 받아적기가 확정한 줄(화자 표시 없음)
+  // 이번 대화의 정리 작업. 새로고침해도 이어 가도록 localStorage에 남긴다.
+  // { id, recId, startedAt, durationSec, missionId, speechText, segments: [조각 결과], result }
+  job: null,
+  transcript: null, // { entries, sections, unlabeled }
+  view: null, // { analysis, roles } 결과 화면 계산 값
   busy: null, // { controller } 진행 중인 모델 호출
   afterSettings: null // 연결 설정을 닫은 뒤 이어서 할 일
 };
@@ -103,6 +89,11 @@ const store = createRecordingStore({ getDb: () => state.db });
 /** 상단에서 고른 미션(범용 용어·범위). 고르지 않았으면 null. */
 function selectedMission() {
   return findMission(el.missionSelect.value);
+}
+
+/** 이 대화를 시작할 때 고른 미션 */
+function jobMission() {
+  return findMission(state.job?.missionId || "") || null;
 }
 
 function syncMissionChip() {
@@ -130,19 +121,10 @@ function setProvider(kind) {
   el.settingsTitle.textContent = gateway ? "학습장 게이트웨이 연결" : "Gemini 키 연결";
   el.btnSwitchProvider.textContent = gateway ? "Gemini 키 쓰기" : "학습장 게이트웨이 쓰기";
   el.keyHint.classList.toggle("hidden", gateway);
+  el.btnDiagnoseGateway.classList.toggle("hidden", !gateway);
+  el.btnClearModelSkips.classList.toggle("hidden", gateway);
   if (!el.apiKeyInput.disabled) el.apiKeyInput.placeholder = KEY_PLACEHOLDER[state.provider];
 }
-
-// 키나 주소를 붙여넣고 잠시 뒤 연결을 확인한다. 따로 누를 버튼이 없도록.
-let autoDiagnoseTimer = null;
-function scheduleAutoDiagnose() {
-  clearTimeout(autoDiagnoseTimer);
-  autoDiagnoseTimer = setTimeout(() => {
-    const config = getConfig();
-    if (config.apiKey.length >= 20 && (selectedProvider() === "gemini" || config.baseUrl)) handleDiagnose();
-  }, 800);
-}
-let diagnoseSeq = 0; // 키를 바꿔 다시 확인하면 앞선 확인 결과는 버린다
 
 // QR로 받은 키가 있으면 그 키를 쓴다(쓸 때마다 만료 시각을 미룸). 없으면 입력칸의 키.
 function getApiKey() {
@@ -177,7 +159,6 @@ function syncConnectionUi() {
   renderConnectionChip(el, { provider, problem, check: state.connectionCheck });
   const showProxy = (needsProxy() && Boolean(config.baseUrl)) || window.location.protocol === "file:";
   el.proxyNoticeBanner.classList.toggle("hidden", !showProxy);
-  syncTranscribeHint();
 }
 
 function resetConnectionState() {
@@ -219,7 +200,7 @@ const qrKey = createQrKeyController({
   session: createQrKeySession({ storage: window.sessionStorage }),
   isRecording: () => recorder.isActive(),
   onLog: (msg, level) => log(msg, level),
-  onApply: (rec, { restored }) => {
+  onApply: (rec) => {
     const gemini = isGeminiBaseUrl(rec.baseUrl);
     setProvider(gemini ? "gemini" : "gateway");
     if (!gemini) el.gatewayBaseUrlInput.value = normalizeGatewayBaseUrl(rec.baseUrl);
@@ -230,7 +211,6 @@ const qrKey = createQrKeyController({
     el.btnToggleKey.disabled = true;
     el.rememberKeyCheckbox.disabled = true;
     resetConnectionState();
-    if (!restored) handleDiagnose();
   },
   onEnd: () => {
     // QR 이전에 쓰던 입력칸 값(있다면)을 저장소에서 다시 채운다.
@@ -251,14 +231,16 @@ async function detectLocalProxy() {
   syncConnectionUi();
 }
 
-async function syncModels(silent = false) {
+/** 고급 설정의 모델 목록. 사용자가 고급 설정을 펼치거나 버튼을 누를 때만 받는다. */
+async function syncModels() {
   const config = getConfig();
   const provider = providerOf(config);
   if (provider === "none") {
-    if (!silent) el.modelSyncStatus.textContent = "키를 먼저 넣어 주세요.";
+    el.modelSyncStatus.textContent = "키를 먼저 넣어 주세요.";
     return;
   }
   if (provider === "openai" && needsProxy()) return;
+  el.modelSyncStatus.textContent = "모델 목록을 받는 중…";
   try {
     let models;
     if (provider === "gemini") {
@@ -270,29 +252,20 @@ async function syncModels(silent = false) {
     }
     state.syncedModels = models;
     renderModelSelectOptions(el, models, modelListKind());
-    el.modelSyncStatus.textContent = describeModelList(models);
-    // 모델 목록을 받았으면 키는 유효하다(글 생성 요청은 쓰지 않음).
-    if (provider === "gemini" && !state.connectionCheck) {
-      state.connectionCheck = "ok";
-      syncConnectionUi();
-    }
+    el.modelSyncStatus.textContent = models.length
+      ? `이 키로 쓸 수 있는 모델 ${models.length}개 · 자동은 최신 모델부터 씁니다.`
+      : "이 키로 쓸 수 있는 모델을 찾지 못했어요. 자동 설정은 그대로 씁니다.";
   } catch (err) {
     el.modelSyncStatus.textContent = `모델 목록을 받지 못했어요. 자동 설정은 그대로 씁니다 (${err.message})`;
-    if (!silent) log(`모델 목록 받기 실패: ${err.message}`, "warn");
+    log(`모델 목록 받기 실패: ${err.message}`, "warn");
   }
 }
 
-function describeModelList(models) {
-  if (!models.length) return "이 키로 쓸 수 있는 모델을 찾지 못했어요. 자동 설정은 그대로 씁니다.";
-  return selectedProvider() === "gemini"
-    ? `이 키로 쓸 수 있는 모델 ${models.length}개 · 자동은 ${GEMINI_DEFAULT_MODEL}, 붐비면 ${GEMINI_AUTO_CHAIN_TEXT}`
-    : `모델 ${models.length}개 확인됨 · 자동은 ${models[0]}부터 씁니다.`;
-}
-
+/** 게이트웨이 연결 확인(사용자가 누를 때만). Gemini는 요청 수를 아끼려고 미리 확인하지 않는다. */
 async function handleDiagnose() {
   showError(el, "");
   const config = getConfig();
-  if (selectedProvider() === "gateway" && !config.baseUrl) {
+  if (!config.baseUrl) {
     renderDiagnosticsBox(el, { variant: "error", title: "API 주소를 넣어 주세요", detail: "게이트웨이·OpenAI 호환 주소가 비어 있습니다." });
     el.gatewayBaseUrlInput.focus();
     return;
@@ -303,30 +276,22 @@ async function handleDiagnose() {
     return;
   }
   el.btnDiagnoseGateway.disabled = true;
-  const seq = ++diagnoseSeq;
-  const stepLabels = providerOf(config) === "gemini" ? ["1. 키 확인", "2. 글 생성"] : ["1. 실행기", "2. 키·모델", "3. 글 생성"];
+  const stepLabels = ["1. 실행기", "2. 키·모델", "3. 글 생성"];
   try {
     const result = await runDiagnostics({
       config,
       directMode: state.directMode,
-      onProgress: ({ step, stepText }) => {
-        if (seq === diagnoseSeq) {
-          renderDiagnosticsBox(el, { variant: "loading", stepIndex: step, stepLabels, title: stepText, detail: "잠시만 기다려 주세요." });
-        }
-      }
+      onProgress: ({ step, stepText }) =>
+        renderDiagnosticsBox(el, { variant: "loading", stepIndex: step, stepLabels, title: stepText, detail: "잠시만 기다려 주세요." })
     });
-    if (seq !== diagnoseSeq) return;
     if (result.syncedModels?.length) {
       state.syncedModels = result.syncedModels;
       renderModelSelectOptions(el, result.syncedModels, modelListKind());
-      el.modelSyncStatus.textContent = describeModelList(result.syncedModels);
     }
     if (result.status === "proxy_missing") state.localProxyAvailable = false;
     else if (result.runtime && result.runtime !== "direct") state.localProxyAvailable = true;
-    syncConnectionUi();
-
     const ok = result.status === "text_ready";
-    state.connectionCheck = ok ? "ok" : "fail";
+    state.connectionCheck = ok ? "" : "fail";
     syncConnectionUi();
     log(`연결 확인: ${result.message} — ${result.detail}`, ok ? "ok" : "err");
     renderDiagnosticsBox(el, {
@@ -349,16 +314,11 @@ const recorder = createRecorder({
   waveformCanvas: el.waveformCanvas,
   onLog: (msg, level) => log(msg, level),
   onTick: (sec) => {
-    state.totalActiveSeconds = sec;
     el.timerDisplay.textContent = formatDuration(sec);
-    if (sec % 5 === 0) persistTranscriptBackupNow();
   },
-  onLine: (txt, elapsedSec) => {
-    if (Number.isFinite(elapsedSec)) state.timedLines.push({ t: elapsedSec, text: txt });
-    const prev = el.liveTranscriptTextarea.value.trim();
-    el.liveTranscriptTextarea.value = prev ? `${prev}\n${txt}` : txt;
+  onLine: (txt) => {
+    state.speechLines.push(txt);
     appendLiveLine(el, txt);
-    persistTranscriptBackupNow();
   },
   onInterim: (interim) => {
     el.speechInterimLine.textContent = interim ? `인식 중: ${interim}` : "";
@@ -368,9 +328,7 @@ const recorder = createRecorder({
 
 async function startRecording() {
   showError(el, "");
-  if (el.liveTranscriptTextarea.value.trim() && !window.confirm("지금 대본을 지우고 새로 녹음할까요? 지난 녹음 파일은 보관함에 남아요.")) {
-    return;
-  }
+  if (state.busy) return;
   resetSession();
   el.liveBox.classList.toggle("hidden", !el.webSpeechCheckbox.checked);
   try {
@@ -390,7 +348,6 @@ async function startRecording() {
 function togglePause() {
   if (recorder.status() === "recording") {
     recorder.pause();
-    persistTranscriptBackupNow();
     el.btnPauseRec.textContent = "▶ 이어서 녹음";
     updateStatusBadge(el, "paused", "일시정지");
   } else if (recorder.status() === "paused") {
@@ -405,44 +362,59 @@ async function stopRecording() {
   try {
     const rec = await recorder.stop();
     el.speechInterimLine.textContent = "";
-    persistTranscriptBackupNow();
-    state.speechBackupText = el.liveTranscriptTextarea.value.trim();
-    state.transcriptSource = state.speechBackupText ? "speech" : "";
-    if (rec) {
-      const list = await store.list();
-      state.currentRec = list.find((r) => r.recId === rec.recId) || { ...rec, size: 0 };
-      log(`녹음 끝 (${formatDuration(rec.durationSec)}) · 보관함에 저장`, "ok");
+    if (!rec) {
+      showError(el, "녹음 파일을 만들지 못했습니다.");
+      goTo("home");
+      return;
     }
-    goTo("review");
-    await refreshRecordings();
-    refreshLabeledTranscript();
-    syncTranscriptMeta();
-    if (state.currentRec && canTranscribeAudio(getConfig())) await transcribeCurrentRecording();
+    log(`녹음 끝 (${formatDuration(rec.durationSec)} · 조각 ${rec.segmentCount}개) · 보관함에 저장`, "ok");
+    startJob({ recId: rec.recId, startedAt: rec.startedAt, durationSec: rec.durationSec });
+    await processJob();
   } finally {
     el.btnStopRec.disabled = false;
   }
 }
 
-/** 새 대화를 시작할 때 지난 대화의 대본·결과를 비운다(보관 녹음은 남긴다). */
+/** 새 대화를 시작할 때 지난 대화의 정리 결과를 비운다(보관 녹음과 내 분석 기록은 남긴다). */
 function resetSession() {
-  state.timedLines = [];
-  state.totalActiveSeconds = 0;
-  state.currentRec = null;
-  state.transcriptSource = "";
-  state.speechBackupText = "";
-  state.finalResult = null;
-  state.labeled = null;
-  el.liveTranscriptTextarea.value = "";
+  state.speechLines = [];
+  state.job = null;
+  state.transcript = null;
+  state.view = null;
   el.liveTranscript.innerHTML = "";
   el.speechInterimLine.textContent = "";
-  el.reviewerDraftTextarea.value = "";
-  el.revieweeDraftTextarea.value = "";
   el.resultModelNote.textContent = "";
   el.refineCard.open = false;
-  clearTranscriptBackup();
-  renderLabeledView();
-  syncTranscriptMeta();
+  el.transcriptDetails.open = false;
+  clearSessionBackup();
   showError(el, "");
+}
+
+// ── 정리 작업 ──
+function startJob({ recId, startedAt, durationSec }) {
+  el.resumeBanner.classList.add("hidden");
+  state.job = {
+    id: generateId("conv"),
+    recId,
+    startedAt,
+    durationSec,
+    missionId: selectedMission()?.id || "",
+    speechText: state.speechLines.join("\n"),
+    segments: [],
+    result: null
+  };
+  persistJob();
+}
+
+/** 정리 작업을 남긴다. 녹음 파일(Blob)은 보관함에 따로 있으므로 글만 남긴다. */
+function persistJob() {
+  const j = state.job;
+  if (!j) return;
+  saveSessionBackup({
+    ...j,
+    segments: j.segments.map(({ index, startSec, state: st, modelId, text, entries, error }) => ({ index, startSec, state: st, modelId, text, entries, error })),
+    transcript: state.transcript
+  });
 }
 
 // ── 모델 호출 공통: 진행 표시와 취소 ──
@@ -451,8 +423,6 @@ async function runBusy(label, task) {
   const controller = new AbortController();
   state.busy = { controller };
   renderBusy(el, label, { cancellable: true });
-  setActionsDisabled(true);
-  syncTranscribeHint();
   showError(el, "");
   try {
     return await task(controller.signal);
@@ -465,465 +435,421 @@ async function runBusy(label, task) {
   } finally {
     state.busy = null;
     renderBusy(el, "");
-    setActionsDisabled(false);
   }
 }
 
-function setActionsDisabled(disabled) {
-  for (const id of ["btnGenerate", "btnTranscribe", "btnRegenerateDrafts", "btnSwapRoles", "btnStartRec"]) {
-    el[id].disabled = disabled;
-  }
+function setBusyText(text) {
+  if (state.busy) el.busyText.textContent = text;
 }
 
-// forDraft: 초안을 쓴 모델은 결과 화면에도 적어 둔다(예비 모델로 넘어갔는지 보이게).
-function llmHooks(signal, { forDraft = false } = {}) {
+function llmHooks(signal) {
   return {
     signal,
-    onLog: (msg, level) => log(msg, level),
+    onLog: (msg, level) => {
+      log(msg, level);
+      if (level === "info" || level === "warn") setBusyText(msg);
+    },
     onModelUsed: (modelId) => {
       el.statUsedModel.textContent = modelId;
-      if (forDraft) el.resultModelNote.textContent = `· 사용한 모델: ${modelId}`;
     }
   };
 }
 
-// ── Gemini로 녹음 받아적기 ──
-async function transcribeCurrentRecording() {
-  const rec = state.currentRec;
-  if (!rec) return;
-  if (!canTranscribeAudio(getConfig())) {
-    openSettings("녹음을 받아적으려면 Gemini 키가 필요해요.", transcribeCurrentRecording);
+function noteKeyProblem(err) {
+  if (/키가 올바르지 않습니다|API 권한이 없습니다/.test(err.message)) {
+    state.connectionCheck = "fail";
+    syncConnectionUi();
+  }
+}
+
+/** 처리 화면의 버튼들. 지금 할 수 있는 다음 행동만 보인다. */
+function showProcessActions({ retryFailed = false, continuePartial = false, retryAnalysis = false, speech = false, settings = false, webLlm = false } = {}) {
+  el.btnRetryFailed.classList.toggle("hidden", !retryFailed);
+  el.btnContinuePartial.classList.toggle("hidden", !continuePartial);
+  el.btnRetryAnalysis.classList.toggle("hidden", !retryAnalysis);
+  el.btnUseSpeechText.classList.toggle("hidden", !speech);
+  el.btnHintSettings.classList.toggle("hidden", !settings);
+  el.processActions.classList.toggle("hidden", !(retryFailed || continuePartial || retryAnalysis || speech || settings));
+  el.webLlmFallback.classList.toggle("hidden", !webLlm);
+}
+
+function renderProcessSummary(segmentCount) {
+  const calls = estimateCallCount(segmentCount);
+  const minutes = Math.max(1, Math.round((state.job?.durationSec || 0) / 60));
+  el.processSummary.textContent =
+    `녹음 약 ${minutes}분 · 조각 ${segmentCount}개 · 모델 호출 약 ${calls}번(받아적기 ${segmentCount} + 초안·분석 1). ` +
+    "하루 한도에 걸린 모델은 건너뛰고 다음 모델로 이어 가요.";
+}
+
+function setAnalysisStep(text, cls = "") {
+  el.analysisStep.textContent = text ? `초안·분석: ${text}` : "";
+  el.analysisStep.className = `seg-item ${cls}`;
+}
+
+/** 녹음을 조각별로 받아적고, 다 되면 초안·분석으로 넘어간다. 이미 받아적은 조각은 다시 부르지 않는다. */
+async function processJob({ allowMissing = false } = {}) {
+  const job = state.job;
+  if (!job) return;
+  goTo("process");
+  showError(el, "");
+  showProcessActions();
+  el.processSummary.textContent = "";
+  await refreshRecordings();
+  const config = getConfig();
+  const provider = providerOf(config);
+
+  if (provider === "none") {
+    renderSegmentList(el.segmentList, []);
+    setAnalysisStep("");
+    showProcessActions({ settings: true });
+    openSettings("녹음을 정리하려면 Gemini 키가 필요해요.", () => processJob());
     return;
   }
-  const minutes = Math.max(1, Math.round((rec.durationSec || 0) / 60));
-  try {
-    await runBusy(`녹음(약 ${minutes}분)을 Gemini가 받아적는 중… 긴 녹음은 1–3분쯤 걸려요`, async (signal) => {
-      const blob = await store.loadBlob(rec.recId);
-      if (!blob) throw new Error("보관함에서 녹음을 찾지 못했습니다. 이미 삭제되었을 수 있습니다.");
-      const { text, modelId } = await transcribeRecording({
-        config: getConfig(),
-        blob,
-        memo: el.missionMemoInput.value,
-        mission: selectedMission(),
-        ...llmHooks(signal)
+  if (!canTranscribeAudio(config)) {
+    // 게이트웨이는 녹음을 받지 못한다. Chrome 받아적기 글(화자 표시 없음)로 초안·분석을 만든다.
+    if (!job.speechText) {
+      showError(el, "게이트웨이로는 녹음을 받아적을 수 없어요. 녹음 중 Chrome 받아적기를 켜 두거나 Gemini 키를 연결해 주세요.");
+      showProcessActions({ settings: true });
+      return;
+    }
+    await runAnalysisFromSpeech();
+    return;
+  }
+
+  const segments = (await store.loadSegments(job.recId)).map((s) => ({ index: s.segment, startSec: s.startSec, blob: s.blob }));
+  if (segments.length === 0) {
+    showError(el, "보관함에서 녹음을 찾지 못했습니다. 이미 삭제되었을 수 있습니다.");
+    return;
+  }
+  renderProcessSummary(segments.length);
+  if (job.segments.length === 0) job.segments = segments.map((s) => ({ index: s.index, startSec: s.startSec, state: "pending" }));
+  renderSegmentList(el.segmentList, job.segments);
+  setAnalysisStep("받아적기가 끝나면 시작해요");
+
+  const todo = job.segments.filter((r) => r.state !== "done").length;
+  if (todo > 0 && !allowMissing) {
+    try {
+      await runBusy(`조각 ${segments.length}개를 받아적는 중… 조각마다 1–3분쯤 걸려요`, async (signal) => {
+        job.segments = await transcribeSegments({
+          segments,
+          results: job.segments,
+          signal,
+          transcribe: ({ blob, previousLines, overlapSec, index }) => {
+            setBusyText(`조각 ${index + 1}/${segments.length} 받아적는 중…`);
+            return transcribeSegment({ config: getConfig(), blob, mission: jobMission(), previousLines, overlapSec, ...llmHooks(signal) });
+          },
+          onProgress: (results) => {
+            job.segments = results;
+            renderSegmentList(el.segmentList, results);
+            persistJob();
+          }
+        });
       });
-      const current = el.liveTranscriptTextarea.value.trim();
-      if (current && state.transcriptSource !== "gemini") state.speechBackupText = current;
-      el.liveTranscriptTextarea.value = text;
-      state.transcriptSource = "gemini";
-      state.transcriptModel = modelId;
-      const parsed = refreshLabeledTranscript({ rewrite: true });
-      persistTranscriptBackupNow();
-      if (isLowerTierGeminiModel(modelId)) {
-        log(`앞 모델들이 붐벼 예비 모델 ${modelId}로 받아적었어요. 화자 구분이 덜 정확할 수 있으니 대본을 한 번 살펴봐 주세요.`, "warn");
+    } catch (err) {
+      noteKeyProblem(err);
+      showError(el, `받아적기에 실패했습니다: ${err.message}`);
+      log(`받아적기 실패: ${err.message}`, "err");
+    }
+    if (state.job !== job) return;
+    for (const r of job.segments) {
+      if (r.state === "failed") {
+        noteKeyProblem(new Error(r.error));
+        log(`조각 ${r.index + 1} 받아적기 실패: ${r.error}`, "err");
       }
-      log(
-        parsed
-          ? `Gemini 받아적기 완료 (${modelId} · 화자 ${parsed.speakers.length}명 · ${parsed.entries.length}줄)`
-          : `Gemini 받아적기 완료 (${modelId}) · 화자 라벨 형식을 알아보지 못해 일반 대본으로 씁니다`,
-        parsed ? "ok" : "warn"
-      );
+    }
+  }
+
+  const done = job.segments.filter((r) => r.state === "done").length;
+  const failed = job.segments.length - done;
+  if (failed > 0 && !allowMissing) {
+    setAnalysisStep("빠진 조각이 있어 멈췄어요", "is-failed");
+    if (done === 0) showError(el, "녹음을 받아적지 못했어요. 녹음은 보관함에 그대로 있으니 잠시 뒤 다시 시도할 수 있어요.");
+    showProcessActions({ retryFailed: true, continuePartial: done > 0, speech: done === 0 && Boolean(job.speechText) });
+    return;
+  }
+  await runAnalysis();
+}
+
+/** 조각 대본을 이어 초안·분석을 받는다(호출 1번, 응답이 잘리면 관찰만 2번 더). */
+async function runAnalysis() {
+  const job = state.job;
+  if (!job.segments.some((r) => r.state === "done")) return;
+  state.transcript = { ...assembleTranscript(job.segments), unlabeled: false };
+  await analyzeAndShow();
+}
+
+async function runAnalysisFromSpeech() {
+  const job = state.job;
+  const lines = job.speechText.split(/\n+/).map((t) => t.trim()).filter(Boolean);
+  state.transcript = { entries: lines.map((text) => ({ speaker: "", start: null, end: null, text })), sections: [], unlabeled: true };
+  renderSegmentList(el.segmentList, []);
+  el.processSummary.textContent = "화자 구분 없이 Chrome 받아적기 글로 정리해요. 화자는 모델이 문맥으로 짐작합니다.";
+  await analyzeAndShow();
+}
+
+async function analyzeAndShow() {
+  const job = state.job;
+  const { entries, unlabeled } = state.transcript;
+  showProcessActions();
+  setAnalysisStep(`대본 ${entries.length}줄로 쓰는 중…`, "is-working");
+  persistJob();
+  try {
+    await runBusy("초안과 대화 분석을 쓰는 중… 보통 20–90초 걸려요", async (signal) => {
+      const hooks = llmHooks(signal);
+      const res = await analyzeConversation({
+        entries,
+        unlabeled,
+        mission: jobMission(),
+        tone: el.toneSelect.value,
+        length: el.lengthSelect.value,
+        onLog: hooks.onLog,
+        generate: (prompt) => generateJson({ config: getConfig(), prompt, ...hooks })
+      });
+      job.result = { ...res, createdAt: Date.now() };
+      setAnalysisStep(`완료 · ${res.modelId}${res.calls > 1 ? ` · 호출 ${res.calls}번` : ""}`, "is-done");
+      log(`초안·분석 완료 (${res.modelId}, 호출 ${res.calls}번)`, "ok");
+      persistJob();
+      showResult({ fresh: true });
     });
   } catch (err) {
-    const fallback = state.speechBackupText ? " 지금 대본 칸의 Chrome 받아적기 대본으로 초안을 만들 수도 있어요." : "";
-    showError(el, `녹음 받아적기에 실패했습니다: ${err.message}${fallback}\n녹음은 보관함에 그대로 있어 다시 시도할 수 있습니다.`);
-    log(`받아적기 실패: ${err.message}`, "err");
-  } finally {
-    syncTranscriptMeta();
+    noteKeyProblem(err);
+    setAnalysisStep("실패", "is-failed");
+    showError(el, `초안·분석을 만들지 못했습니다:\n${err.message}`);
+    log(`초안·분석 실패: ${err.message}`, "err");
+    showProcessActions({ retryAnalysis: true, webLlm: true });
   }
 }
 
-// ── 대본 ──
-function persistTranscriptBackupNow() {
-  saveTranscriptBackup({
-    transcriptText: el.liveTranscriptTextarea.value,
-    missionMemo: el.missionMemoInput.value,
-    totalActiveSeconds: state.totalActiveSeconds,
-    timedLines: state.timedLines,
-    checklistText: el.checklistInput.value
-  });
-}
-
-/** 대본 출처 표시, 받아적기 안내, Chrome 대본으로 되돌리기 안내를 지금 상태에 맞춘다. */
-function syncTranscriptMeta() {
-  let label = SOURCE_LABEL[state.transcriptSource];
-  // Gemini 대본이면 받아적은 모델도 배지에 보인다(예비 모델이면 표시).
-  if (state.transcriptSource === "gemini" && state.transcriptModel) {
-    label += ` · ${state.transcriptModel}${isLowerTierGeminiModel(state.transcriptModel) ? " (예비)" : ""}`;
+// ── 결과 화면 ──
+/**
+ * 결과를 그린다(모델 호출 없음). fresh: 방금 받은 결과라 초안 탭부터 보인다.
+ * fillDrafts: 초안 칸을 결과 값으로 채운다(사용자가 고친 글을 덮지 않도록 처음 그릴 때만).
+ */
+function showResult({ fresh = false, fillDrafts = fresh } = {}) {
+  const res = state.job?.result;
+  if (!res || !state.transcript) return;
+  const analysis = buildAnalysis(state.transcript.entries, res.analysisRaw || {});
+  // 사용자가 ⇄로 바꾼 역할은 결과에 남겨 둔 값을 쓴다.
+  res.roles ||= analysis.roles;
+  state.view = { analysis, roles: res.roles };
+  if (fillDrafts) {
+    el.draftTextareaA.value = res.drafts[0]?.text || "";
+    el.draftTextareaB.value = res.drafts[1]?.text || "";
+    updateCharCount(el.draftTextareaA, el.draftCountA);
+    updateCharCount(el.draftTextareaB, el.draftCountB);
   }
-  el.transcriptSourceBadge.textContent = label || "";
-  el.transcriptSourceBadge.classList.toggle("hidden", !label);
-  el.speechBackupNote.classList.toggle("hidden", !(state.transcriptSource === "gemini" && state.speechBackupText));
-  syncTranscribeHint();
+  el.resultModelNote.textContent = `· 사용한 모델: ${res.modelId}`;
+  el.btnRegenerateDrafts.disabled = !res.points?.length;
+  el.refineNote.textContent = res.points?.length
+    ? "처음 분석에서 뽑아 둔 대화 포인트로 다시 씁니다(호출 1번)."
+    : "이번 결과에는 대화 포인트가 없어 다시 쓸 수 없어요.";
+  renderRoleLabels();
+  renderReflection();
+  renderTranscript();
+  if (state.screen !== "result") goTo("result");
+  selectTab(fresh ? "drafts" : state.tab);
+  saveMyObservation();
 }
 
-function syncTranscribeHint() {
-  const show = Boolean(state.currentRec) && state.transcriptSource !== "gemini" && !state.busy;
-  el.transcribeHint.classList.toggle("hidden", !show);
-  if (!show) return;
-  const canGemini = canTranscribeAudio(getConfig());
-  el.transcribeHintText.textContent = canGemini
-    ? "녹음을 Gemini에 보내 화자를 구분한 대본을 받을 수 있어요."
-    : "Gemini 키를 연결하면 이 녹음을 화자별로 받아적어요. 지금은 Chrome 받아적기 대본으로 초안을 만들 수 있어요.";
-  el.btnTranscribe.classList.toggle("hidden", !canGemini);
-  el.btnHintSettings.classList.toggle("hidden", canGemini);
-}
+const roleOf = (label) => state.view?.roles[label]?.role || "역할 모름";
 
-function getChecklistItems() {
-  return parseChecklistItems(el.checklistInput.value);
-}
-
-// 대본을 줄로 나누고, 줄마다 녹음 경과 초를 맞추고, 모델에 보낼 번호 붙은 대본을 만든다.
-// 화자 라벨 대본이면 정리된 한 줄 형식을 쓰고, 시각은 라벨의 시작 시각(시각 이상 줄은 null)을 쓴다.
-function prepareTranscript(text) {
-  const labeled = parseLabeledTranscript(text);
-  if (labeled) {
-    const lines = labeled.entries.map(formatLabeledLine);
-    const times = labeled.entries.map((e) => (e.timeIssue || !Number.isFinite(e.start) ? null : e.start));
-    return { lines, times, numbered: numberTranscriptLines(lines), labeled, roles: rolesFor(labeled) };
-  }
-  const lines = splitTranscriptLines(text);
-  const times = alignTranscriptTimes(lines, state.timedLines);
-  return { lines, times, numbered: numberTranscriptLines(lines), labeled: null, roles: null };
-}
-
-// 화면에서 고른 역할이 같은 화자들에 대한 것이면 그대로 쓰고, 아니면 질문 수로 새로 짐작한다.
-function rolesFor(parsed) {
-  const prev = state.labeled?.roles;
-  if (prev && parsed.speakers.every((s) => prev[s]) && Object.keys(prev).length === parsed.speakers.length) {
-    return { ...prev };
-  }
-  return guessSpeakerRoles(parsed.entries);
-}
-
-function rolesBannerText(roles) {
-  const byRole = (role) => Object.keys(roles).filter((label) => roles[label] === role).join(", ");
-  const others = byRole("그 외");
-  return {
-    speakerA: `평가자 — ${byRole("평가자") || "없음"} (화자 라벨 기준)`,
-    speakerB: `피평가자 — ${byRole("피평가자") || "없음"}${others ? ` · 그 외 — ${others}` : ""}`
+function renderRoleLabels() {
+  const [a, b] = state.job.result.drafts;
+  el.draftTitleA.textContent = `${roleOf(a.from)} → ${roleOf(a.to)} (${a.from} → ${a.to})`;
+  el.draftTitleB.textContent = `${roleOf(b.from)} → ${roleOf(b.to)} (${b.from} → ${b.to})`;
+  const line = (label) => {
+    const info = state.view.roles[label];
+    return `${label}: ${info?.role || "역할 모름"}${info?.quote ? ` — 근거 “${info.quote}”` : ""}`;
   };
+  el.roleLineA.textContent = line(a.from);
+  el.roleLineB.textContent = line(b.from);
 }
 
-function renderLabeledView() {
-  if (!state.labeled) {
-    renderLabeledPanel(el, null);
-    return;
-  }
-  const { parsed, roles } = state.labeled;
-  const metrics = computeDialogueMetrics(parsed.entries, roles);
-  renderLabeledPanel(
-    el,
-    { parsed, roles, metrics, report: buildDialogueReport(metrics), roleOptions: ROLE_OPTIONS },
-    { onRoleChange: changeLabeledRole, onSwap: swapLabeledRoles }
-  );
-}
-
-/** 대본 칸을 다시 읽는다. rewrite가 true면 알아본 대본을 한 줄 형식으로 정리해 칸에 다시 쓴다. */
-function refreshLabeledTranscript({ rewrite = false } = {}) {
-  const text = el.liveTranscriptTextarea.value;
-  const parsed = parseLabeledTranscript(text);
-  if (!parsed) {
-    state.labeled = null;
-    renderLabeledView();
-    return null;
-  }
-  const isNew = !state.labeled;
-  state.labeled = { parsed, roles: rolesFor(parsed) };
-  if (rewrite && parsed.normalizedText !== text.trim()) {
-    el.liveTranscriptTextarea.value = parsed.normalizedText;
-    persistTranscriptBackupNow();
-  }
-  if (isNew || rewrite) {
-    log(
-      `화자 라벨 대본 인식: 형식 ${parsed.format} · 화자 ${parsed.speakers.length}명 · 발언 ${parsed.entries.length}줄` +
-        (parsed.timeIssueCount ? ` · 시각 이상 ${parsed.timeIssueCount}줄` : ""),
-      "ok"
-    );
-  }
-  renderLabeledView();
-  return parsed;
-}
-
-// 한 사람의 역할을 바꾸면, 그 역할(평가자·피평가자)을 갖고 있던 사람은 바꾼 사람의 예전 역할을 받는다.
-function changeLabeledRole(label, role) {
-  if (!state.labeled) return;
-  const roles = { ...state.labeled.roles };
-  const prevRole = roles[label];
-  if (role !== "그 외") {
-    for (const other of Object.keys(roles)) {
-      if (other !== label && roles[other] === role) roles[other] = prevRole;
-    }
-  }
-  roles[label] = role;
-  applyLabeledRoles(roles);
-}
-
-function swapLabeledRoles() {
-  if (state.labeled) applyLabeledRoles(swapSpeakerRoles(state.labeled.roles));
-}
-
-// 역할이 바뀌면 지표 카드와(초안이 있으면) 결과 화면의 돌아보기·역할 표시를 함께 고친다. 초안은 다시 쓰지 않는다.
-function applyLabeledRoles(roles) {
-  state.labeled.roles = roles;
-  renderLabeledView();
-  const fr = state.finalResult;
-  if (fr?.labeledRoles && fr.labeledEntries) {
-    // 예전 평가자가 이제 피평가자면(맞바꿈) 사람을 따라 코칭도 바꾼다.
-    const prevReviewer = Object.keys(fr.labeledRoles).find((l) => fr.labeledRoles[l] === "평가자");
-    if (prevReviewer && roles[prevReviewer] === "피평가자") fr.reflection.coaching = swapCoachingRoles(fr.reflection.coaching);
-    fr.labeledRoles = { ...roles };
-    fr.inferredRoles = rolesBannerText(roles);
-    el.roleSpeakerA.textContent = fr.inferredRoles.speakerA;
-    el.roleSpeakerB.textContent = fr.inferredRoles.speakerB;
-    const relations = fr.reflection?.utterances || [];
-    fr.reflection.utterances = buildLabeledUtterances(fr.labeledEntries, roles).map((u, i) => ({
-      ...u,
-      relation: relations[i]?.relation ?? u.relation,
-      followUp: relations[i]?.followUp ?? u.followUp
-    }));
-    fr.reflection.metrics = computeConversationMetrics(fr.reflection.utterances);
-    showReflection();
-  }
-}
-
-// 대화 돌아보기를 그린다. 꼬리질문 사슬은 말 묶음이 바뀔 때마다 다시 센다.
-function showReflection() {
-  const fr = state.finalResult;
-  if (!fr) return;
-  fr.reflection.chains = computeFollowUpChains(fr.reflection.utterances);
-  renderReflection(el, fr.reflection, {
+function renderReflection() {
+  const { analysis, roles } = state.view;
+  renderReflectionView(el.reflectionBody, {
+    analysis,
+    roles,
     myRole: state.myRole,
+    partial: state.job.result.partial,
+    timeline: buildTimelineFromMarks(analysis.marks, roles),
     onMyRoleChange: (role) => {
       state.myRole = role;
       saveMyRolePref(role);
-      showReflection();
+      renderReflection();
+      saveMyObservation();
     }
   });
 }
 
-function useSpeechBackup() {
-  const geminiText = el.liveTranscriptTextarea.value.trim();
-  el.liveTranscriptTextarea.value = state.speechBackupText;
-  state.speechBackupText = geminiText;
-  state.transcriptSource = "speech";
-  refreshLabeledTranscript();
-  persistTranscriptBackupNow();
-  syncTranscriptMeta();
-  log("Chrome 받아적기 대본으로 바꿨습니다.", "info");
+function renderTranscript() {
+  renderTranscriptView(el.transcriptBox, {
+    entries: state.transcript.entries,
+    sections: state.transcript.sections,
+    onSwapSection: (section) => {
+      state.transcript.entries = swapSectionLabels(state.transcript.entries, section);
+      persistJob();
+      log(`${section + 1}번째 조각의 화자1·화자2를 맞바꿨습니다(초안은 그대로).`, "info");
+      showResult();
+    }
+  });
 }
 
-// ── 초안 ──
-function getDraftOptions() {
-  return {
-    memo: el.missionMemoInput.value,
-    mission: selectedMission(),
-    checklistItems: getChecklistItems(),
-    tone: el.toneSelect.value,
-    length: el.lengthSelect.value
-  };
+function selectTab(tab) {
+  state.tab = tab === "reflection" ? "reflection" : "drafts";
+  const drafts = state.tab === "drafts";
+  el.panelDrafts.classList.toggle("hidden", !drafts);
+  el.panelReflection.classList.toggle("hidden", drafts);
+  el.tabDrafts.classList.toggle("is-active", drafts);
+  el.tabReflection.classList.toggle("is-active", !drafts);
+  el.tabDrafts.setAttribute("aria-selected", String(drafts));
+  el.tabReflection.setAttribute("aria-selected", String(!drafts));
 }
 
-/** 모델 응답을 결과 상태로 바꾼다. utterances: 이미 글자 수·시각으로 풀어 둔 말 묶음 */
-function applyFinalResult(raw, utterances, prepared) {
-  const labeled = prepared.labeled;
-  const list = Array.isArray(utterances) ? utterances : [];
-  // 장면 인용은 모델에 보낸 줄(라벨 대본이면 "[시각] 화자: 발언")과 대조한다.
-  state.finalResult = {
-    inferredRoles: labeled ? rolesBannerText(prepared.roles) : raw.inferredRoles || { speakerA: "평가자", speakerB: "피평가자" },
-    conversationPoints: normalizeConversationPoints(raw.conversationPoints),
-    reviewerToRevieweeDraft: sanitizeDraftText(raw.reviewerToRevieweeDraft),
-    revieweeToReviewerDraft: sanitizeDraftText(raw.revieweeToReviewerDraft),
-    reflection: {
-      utterances: list,
-      metrics: computeConversationMetrics(list),
-      checklist: mergeChecklistCoverage(getChecklistItems(), raw.checklistCoverage),
-      coaching: raw.coaching ? normalizeCoaching(raw.coaching, prepared.lines) : null,
-      partial: Boolean(raw.salvaged)
-    },
-    // 라벨 대본이면 화자는 라벨 기준이고, 역할을 바꾸면 돌아보기를 다시 계산한다.
-    labeledRoles: labeled ? { ...prepared.roles } : null,
-    labeledEntries: labeled ? labeled.entries : null
-  };
-  el.reflectionBadge.textContent = labeled ? "화자 라벨 기준" : DEFAULT_REFLECTION_BADGE;
-  el.reflectionNote.textContent = labeled
-    ? "화자는 대본의 화자 라벨과 고른 역할을 따르고(그 외는 '불명'에 넣음), 질문은 물음표로 셌습니다. 미션 관련도·꼬리질문·다시 볼 장면은 모델이 표시했고, 숫자는 브라우저가 글자 수(공백 제외)로 셌습니다."
-    : DEFAULT_REFLECTION_NOTE;
-  renderResults(el, state.finalResult);
-  showReflection();
+/** ⇄: 역할 이름표만 바꾼다. 초안·분석은 화자 기준이라 그대로 맞다(모델 호출 없음). */
+function swapResultRoles() {
+  const res = state.job?.result;
+  if (!res?.roles) return;
+  res.roles = swapRoles(res.roles);
+  state.view.roles = res.roles;
+  persistJob();
+  renderRoleLabels();
+  renderReflection();
+  saveMyObservation();
+  log("평가자 ↔ 피평가자 이름표를 바꿨습니다(모델 호출 없음).", "info");
 }
 
-async function generateDrafts() {
-  showError(el, "");
-  const transcriptText = el.liveTranscriptTextarea.value.trim();
-  if (!transcriptText) {
-    showError(el, "대본이 비어 있습니다. 녹음하거나 대화 내용을 붙여넣어 주세요.");
-    el.liveTranscriptTextarea.focus();
-    return;
-  }
-  if (providerOf(getConfig()) === "none") {
-    openSettings("초안을 만들려면 API 키가 필요해요. 키가 없다면 '웹 LLM용 메시지 복사'를 쓰세요.", generateDrafts);
-    return;
-  }
+/** 이 대화에서 나에 대한 관찰만 IndexedDB에 남긴다(같은 대화는 덮어씀). */
+async function saveMyObservation() {
+  const job = state.job;
+  if (!job?.result || !state.view || !state.db) return;
+  const mission = jobMission();
+  const record = buildObservationRecord({
+    id: job.id,
+    date: job.startedAt || Date.now(),
+    mission: mission ? `${mission.id} ${mission.label}` : "",
+    analysis: { ...state.view.analysis, roles: state.view.roles },
+    myRole: state.myRole
+  });
   try {
-    await runBusy("초안을 만드는 중… 보통 10–40초 걸려요", async (signal) => {
-      const prepared = prepareTranscript(transcriptText);
-      const prompt = buildFullAnalysisPrompt({ ...getDraftOptions(), numberedTranscript: prepared.numbered, labeledRoles: prepared.roles });
-      const { text } = await generateJson({ config: getConfig(), prompt, ...llmHooks(signal, { forDraft: true }) });
-      let parsed;
-      try {
-        parsed = parseModelJson(text);
-      } catch (err) {
-        // 응답 끝이 잘려 JSON을 못 읽어도 맨 앞의 초안은 살린다(돌아보기는 비워 둠).
-        parsed = salvageDraftsFromText(text);
-        if (!parsed) throw err;
-        log(`응답이 중간에 끊겨(${text.length}자) 초안만 살렸습니다. 대화 돌아보기는 비어 있어요.`, "warn");
-      }
-      const utterances = prepared.labeled
-        ? buildLabeledUtterances(prepared.labeled.entries, prepared.roles, parsed.utterances)
-        : resolveUtterances(parsed.utterances, prepared.lines, prepared.times);
-      applyFinalResult(parsed, utterances, prepared);
-      clearTranscriptBackup();
-      state.analyzedChecklist = el.checklistInput.value.trim();
-      log(`대본(${transcriptText.length}자)으로 초안 생성 완료 · 자동 백업 대본은 지움`, "ok");
-      goTo("result");
-    });
+    if (record && state.view.analysis.hasCodes) await saveHabitRecord(state.db, record);
+    else await deleteHabitRecord(state.db, job.id);
+    await refreshHistory();
   } catch (err) {
-    showError(el, `초안을 만들지 못했습니다:\n${err.message}`);
-    log(`초안 생성 실패: ${err.message}`, "err");
+    log(`내 분석 기록 저장 실패: ${err.message}`, "warn");
   }
 }
 
-async function regenerateDraftsFromPoints() {
-  if (!state.finalResult) return;
+async function refreshHistory() {
+  const records = state.db ? await listHabitRecords(state.db) : [];
+  renderHistory(el.historyBox, records);
+  el.btnExportHabits.disabled = records.length === 0;
+  return records;
+}
+
+async function exportHabits() {
+  const records = await refreshHistory();
+  if (!records.length) return;
+  const md = recordsToMarkdown(records);
+  const url = URL.createObjectURL(new Blob([md], { type: "text/markdown;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `conversation-habits_${new Date().toISOString().slice(0, 10)}.md`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  log(`내 분석 내보내기: 대화 ${records.length}번`, "ok");
+}
+
+/** 말투·분량만 바꿔 대화 포인트로 다시 쓴다(호출 1번). */
+async function regenerateDrafts() {
+  const res = state.job?.result;
+  if (!res?.points?.length || state.busy) return;
   showError(el, "");
-  const checkedPoints = state.finalResult.conversationPoints.filter((p) => p.checked !== false);
-  if (checkedPoints.length === 0) {
-    showError(el, "초안에 반영할 포인트를 1개 이상 골라 주세요.");
-    return;
-  }
+  el.btnRegenerateDrafts.disabled = true;
+  el.btnRegenerateDrafts.textContent = "다시 쓰는 중…";
+  const controller = new AbortController();
+  state.busy = { controller };
   try {
-    await runBusy("고른 포인트로 초안을 다시 쓰는 중…", async (signal) => {
-      const prompt = buildRefinePrompt({
-        memo: el.missionMemoInput.value,
-        tone: el.toneSelect.value,
-        length: el.lengthSelect.value,
-        activePoints: checkedPoints,
-        inferredRoles: state.finalResult.inferredRoles
-      });
-      const { text } = await generateJson({ config: getConfig(), prompt, ...llmHooks(signal, { forDraft: true }) });
-      const parsed = parseModelJson(text);
-      state.finalResult.reviewerToRevieweeDraft = sanitizeDraftText(parsed.reviewerToRevieweeDraft);
-      state.finalResult.revieweeToReviewerDraft = sanitizeDraftText(parsed.revieweeToReviewerDraft);
-      el.reviewerDraftTextarea.value = state.finalResult.reviewerToRevieweeDraft;
-      el.revieweeDraftTextarea.value = state.finalResult.revieweeToReviewerDraft;
-      updateCharCount(el.reviewerDraftTextarea, el.reviewerCharCount);
-      updateCharCount(el.revieweeDraftTextarea, el.revieweeCharCount);
-      log("고른 포인트로 초안 다시 쓰기 완료", "ok");
-    });
+    const roles = Object.fromEntries(Object.entries(state.view.roles).map(([label, info]) => [label, info.role]));
+    const prompt = buildRefinePrompt({ tone: el.toneSelect.value, length: el.lengthSelect.value, points: res.points, roles });
+    const { text, modelId } = await generateJson({ config: getConfig(), prompt, ...llmHooks(controller.signal) });
+    const drafts = normalizeDrafts(parseModelJson(text).drafts, res.drafts.map((d) => d.from));
+    res.drafts = drafts;
+    el.draftTextareaA.value = drafts[0].text;
+    el.draftTextareaB.value = drafts[1].text;
+    updateCharCount(el.draftTextareaA, el.draftCountA);
+    updateCharCount(el.draftTextareaB, el.draftCountB);
+    persistJob();
+    log(`말투·분량을 바꿔 다시 썼습니다 (${modelId})`, "ok");
   } catch (err) {
     showError(el, `초안을 다시 쓰지 못했습니다:\n${err.message}`);
     log(`초안 다시 쓰기 실패: ${err.message}`, "err");
+  } finally {
+    state.busy = null;
+    el.btnRegenerateDrafts.disabled = false;
+    el.btnRegenerateDrafts.textContent = "이 조건으로 다시 쓰기";
   }
 }
 
-async function swapRolesAndRegenerate() {
-  const fr = state.finalResult;
-  if (!fr) return;
-  const roles = fr.inferredRoles;
-  [roles.speakerA, roles.speakerB] = [roles.speakerB || "", roles.speakerA || ""];
-  for (const pt of fr.conversationPoints) {
-    if (pt.speaker === "평가자") pt.speaker = "피평가자";
-    else if (pt.speaker === "피평가자") pt.speaker = "평가자";
-  }
-  const reflection = fr.reflection;
-  if (fr.labeledRoles) {
-    // 라벨 대본: 라벨별 역할을 맞바꾸고 대본 화면의 돌아보기 카드도 같이 고친다.
-    const swapped = swapSpeakerRoles(fr.labeledRoles);
-    const sameSpeakers = state.labeled
-      && Object.keys(swapped).length === state.labeled.parsed.speakers.length
-      && state.labeled.parsed.speakers.every((s) => swapped[s]);
-    if (sameSpeakers) {
-      applyLabeledRoles(swapped);
-    } else {
-      fr.labeledRoles = swapped;
-      fr.inferredRoles = rolesBannerText(swapped);
-      reflection.coaching = swapCoachingRoles(reflection.coaching);
-      reflection.utterances = swapUtteranceSpeakers(reflection.utterances);
-      reflection.metrics = computeConversationMetrics(reflection.utterances);
-    }
-    Object.assign(roles, fr.inferredRoles);
-  } else {
-    reflection.coaching = swapCoachingRoles(reflection.coaching);
-    reflection.utterances = swapUtteranceSpeakers(reflection.utterances);
-    reflection.metrics = computeConversationMetrics(reflection.utterances);
-  }
-  el.roleSpeakerA.textContent = roles.speakerA;
-  el.roleSpeakerB.textContent = roles.speakerB;
-  renderPointsList(el, fr);
-  showReflection();
-  log("평가자 ↔ 피평가자를 바꾸고 초안을 다시 씁니다.", "info");
-  await regenerateDraftsFromPoints();
-}
-
-function addCustomPoint() {
-  if (!state.finalResult) return;
-  const text = el.customPointInput.value.trim();
-  if (!text) return;
-  state.finalResult.conversationPoints.push({
-    id: generateId("pt"),
-    speaker: el.customPointSpeaker.value,
-    topic: "",
-    kind: el.customPointKind.value,
-    quote: "",
-    relation: "",
-    summary: text,
-    checked: true
-  });
-  el.customPointInput.value = "";
-  renderPointsList(el, state.finalResult);
-}
-
-// API 키 없이 쓰도록, 대본과 상황·규칙을 합친 웹 LLM용 메시지를 클립보드에 복사한다.
+// API 호출이 모두 실패했을 때: 대본과 작성 규칙을 합친 웹 LLM용 메시지를 복사한다.
 async function copyWebLlmPrompt() {
-  showError(el, "");
-  const transcriptText = el.liveTranscriptTextarea.value.trim();
-  if (!transcriptText) {
-    showError(el, "대본이 비어 있습니다. 녹음하거나 대화 내용을 붙여넣은 뒤 누르세요.");
-    el.liveTranscriptTextarea.focus();
-    return;
-  }
-  const { lines, times, labeled, roles } = prepareTranscript(transcriptText);
-  // 라벨 대본은 줄에 이미 [시각]이 들어 있어 번호만 붙인다. 받아적은 줄은 녹음 경과 시간을 (분:초)로 붙인다.
-  const numberedTranscript = labeled
-    ? numberTranscriptLines(lines)
-    : lines
-        .map((line, idx) => (Number.isFinite(times[idx]) ? `[${idx + 1}] (${formatMMSS(times[idx])}) ${line}` : `[${idx + 1}] ${line}`))
-        .join("\n");
-  const message = buildWebLlmPrompt({ ...getDraftOptions(), numberedTranscript, labeledRoles: roles });
+  const t = state.transcript;
+  if (!t?.entries.length) return;
+  const message = buildWebLlmPrompt({
+    numberedTranscript: numberedTranscriptOf(t.entries, { unlabeled: t.unlabeled }),
+    mission: jobMission(),
+    tone: el.toneSelect.value,
+    length: el.lengthSelect.value,
+    unlabeled: t.unlabeled
+  });
   await copyTextToClipboard(message, el.btnCopyWebLlmPrompt, "웹 LLM용 메시지 복사");
-  log(`웹 LLM용 메시지 복사(${message.length}자, 대본 ${lines.length}줄) · API로는 보내지 않음`, "ok");
+  log(`웹 LLM용 메시지 복사(${message.length}자, 대본 ${t.entries.length}줄) · API로는 보내지 않음`, "ok");
 }
 
 // ── 녹음 파일 불러오기 ──
 async function importAudioFile(file) {
   el.audioFileInput.value = "";
-  if (!file) return;
+  if (!file || state.busy) return;
   if (!canTranscribeAudio(getConfig())) {
     openSettings("녹음 파일을 받아적으려면 Gemini 키가 필요해요.", () => importAudioFile(file));
     return;
   }
-  if (el.liveTranscriptTextarea.value.trim() && !window.confirm("지금 대본을 지우고 이 녹음 파일을 받아적을까요?")) return;
   resetSession();
+  const duration = await readAudioDuration(file);
+  const plan = planSegments(duration || 0);
+  if (plan.length > 1 && duration > IMPORT_MEMORY_WARN_SEC) {
+    const ok = window.confirm(
+      `약 ${Math.round(duration / 60)}분짜리 파일이에요. 조각으로 나누려고 브라우저에서 파일 전체를 풀어야 해서 메모리를 많이 씁니다(1시간 약 230MB). 다른 탭을 닫고 계속할까요?`
+    );
+    if (!ok) return;
+  }
   const recId = generateId("rec");
   const startedAt = file.lastModified || Date.now();
-  const mime = file.type || (file.name.endsWith(".m4a") ? "audio/mp4" : "audio/mpeg");
-  await store.saveChunk({ recId, seq: 0, mime, blob: file, startedAt, elapsedSec: 0 });
-  state.currentRec = { recId, startedAt, mime, size: file.size, durationSec: 0 };
-  log(`녹음 파일 불러옴: ${file.name} (${formatBytes(file.size)}) · 보관함에 저장`, "info");
-  goTo("review");
-  await refreshRecordings();
-  await transcribeCurrentRecording();
+  try {
+    if (plan.length === 1) {
+      const mime = file.type || (file.name.endsWith(".m4a") ? "audio/mp4" : "audio/mpeg");
+      await store.saveChunk({ recId, seq: 0, segment: 0, segmentStartSec: 0, mime, blob: file, startedAt, elapsedSec: duration || 0 });
+    } else {
+      goTo("process");
+      renderBusy(el, "녹음 파일을 조각으로 나누는 중…");
+      const pieces = await splitAudioFile(file, plan, { onProgress: (t) => (el.busyText.textContent = t) });
+      for (const [seq, p] of pieces.entries()) {
+        await store.saveChunk({ recId, seq, segment: p.segment, segmentStartSec: p.startSec, mime: "audio/wav", blob: p.blob, startedAt, elapsedSec: duration });
+      }
+      renderBusy(el, "");
+    }
+  } catch (err) {
+    renderBusy(el, "");
+    showError(el, `녹음 파일을 읽지 못했습니다: ${err.message}`);
+    log(`녹음 파일 읽기 실패: ${err.message}`, "err");
+    goTo("home");
+    return;
+  }
+  log(`녹음 파일 불러옴: ${file.name} (${formatBytes(file.size)}, 조각 ${plan.length}개) · 보관함에 저장`, "info");
+  startJob({ recId, startedAt, durationSec: duration || 0 });
+  await processJob();
 }
 
 // ── 보관 녹음 ──
@@ -931,115 +857,107 @@ function recordingHandlers() {
   return {
     onDownload: downloadRecording,
     onDelete: removeRecording,
-    onTranscribe: canTranscribeAudio(getConfig()) ? transcribeKeptRecording : null,
+    onTranscribe: canTranscribeAudio(getConfig()) ? processKeptRecording : null,
     fileNameOf: (rec) => recordingFileName(rec.startedAt, rec.mime)
   };
 }
 
-async function transcribeKeptRecording(rec) {
+async function processKeptRecording(rec) {
   if (recorder.isActive() || state.busy) return;
-  if (el.liveTranscriptTextarea.value.trim() && !window.confirm("지금 대본을 지우고 이 녹음을 받아적을까요?")) return;
   resetSession();
-  state.currentRec = rec;
   el.auditLogDetails.open = false;
-  goTo("review");
-  await refreshRecordings();
-  await transcribeCurrentRecording();
+  startJob({ recId: rec.recId, startedAt: rec.startedAt, durationSec: rec.durationSec || (rec.segmentCount || 1) * SEGMENT_SECONDS });
+  await processJob();
 }
 
 async function refreshRecordings() {
   const activeId = recorder.activeRecId();
   const list = (await store.list()).filter((r) => r.recId !== activeId);
   const handlers = recordingHandlers();
-  const current = state.currentRec ? list.filter((r) => r.recId === state.currentRec.recId) : [];
+  const current = state.job ? list.filter((r) => r.recId === state.job.recId) : [];
   renderKeptRecordings(el.currentRecordingBox, current, { ...handlers, onTranscribe: null });
   renderKeptRecordings(el.keptAudioList, list, handlers);
-  syncTranscribeHint();
   return list;
 }
 
 async function downloadRecording(rec) {
-  const blob = await store.loadBlob(rec.recId);
-  if (!blob) {
+  const segments = await store.loadSegments(rec.recId);
+  if (!segments.length) {
     showError(el, "녹음 파일을 찾지 못했습니다. 이미 삭제되었을 수 있습니다.");
     return;
   }
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = recordingFileName(rec.startedAt, rec.mime);
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
-  log(`녹음 내려받기: ${a.download} (${formatBytes(blob.size)})`, "ok");
+  // 조각마다 독립된 파일이라 따로 내려받는다(이어 붙이면 재생기가 첫 조각만 틀 수 있음).
+  for (const seg of segments) {
+    const url = URL.createObjectURL(seg.blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = recordingFileName(rec.startedAt, seg.mime, segments.length > 1 ? seg.segment : 0);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    log(`녹음 내려받기: ${a.download} (${formatBytes(seg.blob.size)})`, "ok");
+  }
 }
 
 async function removeRecording(rec) {
   if (!window.confirm("이 녹음을 브라우저에서 지울까요? 되돌릴 수 없습니다.")) return;
   await store.remove(rec.recId);
-  if (state.currentRec?.recId === rec.recId) state.currentRec = null;
   await refreshRecordings();
   log(`보관 녹음 삭제: ${recordingFileName(rec.startedAt, rec.mime)}`, "ok");
 }
 
 // ── 지난 작업 이어 보기 ──
 async function checkResumeOnLoad() {
-  const backup = loadTranscriptBackup();
+  const backup = loadSessionBackup();
   const recordings = await refreshRecordings();
   if (!backup && recordings.length === 0) return;
   const parts = [];
-  if (backup) {
-    const dur = backup.totalActiveSeconds > 0 ? ` (녹음 ${formatDuration(backup.totalActiveSeconds)})` : "";
-    parts.push(`대본 ${backup.transcriptText.length.toLocaleString("ko-KR")}자${dur}`);
-  }
-  if (recordings.length) {
-    parts.push(`녹음 ${recordings.length}개(${formatBytes(recordings.reduce((a, r) => a + r.size, 0))})`);
-  }
+  if (backup) parts.push(backup.result ? "정리한 대화 결과" : "정리하다 만 대화");
+  if (recordings.length) parts.push(`녹음 ${recordings.length}개(${formatBytes(recordings.reduce((a, r) => a + r.size, 0))})`);
   el.resumeDesc.textContent = `${parts.join(" · ")}가 이 브라우저에 남아 있어요. 이어서 보거나, 다 썼으면 지워 주세요.`;
+  el.btnResume.classList.toggle("hidden", !backup);
   el.resumeBanner.classList.remove("hidden");
 }
 
 async function resumeLastSession() {
   el.resumeBanner.classList.add("hidden");
-  const backup = loadTranscriptBackup();
-  const recordings = await store.list();
-  if (backup) {
-    el.liveTranscriptTextarea.value = backup.transcriptText;
-    el.missionMemoInput.value ||= backup.missionMemo;
-    el.checklistInput.value ||= backup.checklistText;
-    state.timedLines = backup.timedLines || [];
-    state.totalActiveSeconds = backup.totalActiveSeconds || 0;
+  const backup = loadSessionBackup();
+  if (!backup) return;
+  const { transcript, updatedAt, ...job } = backup;
+  state.job = job;
+  state.transcript = transcript || null;
+  if (job.result && state.transcript) {
+    log("지난 결과를 불러왔습니다.", "info");
+    showResult({ fillDrafts: true });
+    return;
   }
-  state.currentRec = recordings[0] || null;
-  const parsed = refreshLabeledTranscript();
-  state.transcriptSource = backup ? (parsed ? "paste" : "speech") : "";
-  goTo("review");
-  await refreshRecordings();
-  syncTranscriptMeta();
-  log("지난 작업을 대본 화면으로 불러왔습니다.", "info");
+  log("정리하다 만 대화를 이어 갑니다. 받아적은 조각은 다시 부르지 않아요.", "info");
+  await processJob();
 }
 
 // ── 전체 파기 ──
-async function purgeAll({ keepKey = false } = {}) {
+async function purgeAll({ keepKey = false, keepHabits = false } = {}) {
   showError(el, "");
   state.busy?.controller.abort();
   if (recorder.isActive()) await recorder.stop();
   resetSession();
   await store.clearAll();
+  if (!keepHabits && state.db) await clearIdbStore(state.db, STORE_HABIT_RECORDS);
   if (!keepKey) qrKey.end("purge");
   el.resumeBanner.classList.add("hidden");
   el.statUsedModel.textContent = "-";
   drawIdleWaveform(el.waveformCanvas);
   await refreshRecordings();
+  await refreshHistory();
   goTo("home");
-  log(keepKey ? "대본·녹음·결과를 지웠습니다." : "대본·녹음·결과와 QR로 받은 키를 모두 지웠습니다.", "ok");
+  log(keepHabits ? "남아 있던 대화와 녹음을 지웠습니다." : "대화·녹음·내 분석 기록과 QR로 받은 키를 모두 지웠습니다.", "ok");
 }
 
 // ── 이벤트 ──
 function bindEvents() {
   el.btnHome.addEventListener("click", () => {
-    if (!recorder.isActive()) goTo("home");
+    if (!recorder.isActive() && !state.busy) goTo("home");
   });
   el.connectionChip.addEventListener("click", () => openSettings());
   el.missionSelect.addEventListener("change", () => {
@@ -1064,8 +982,10 @@ function bindEvents() {
   el.apiKeyInput.addEventListener("input", () => {
     resetConnectionState();
     persistInputs();
-    scheduleAutoDiagnose();
+    refreshRecordings(); // 키가 생기면 보관 녹음에 '이 녹음 정리하기'가 나타난다
   });
+  // 다른 키(다른 프로젝트)는 한도가 따로라 건너뛰던 모델 기억을 지운다.
+  el.apiKeyInput.addEventListener("change", () => modelSkipMemory()?.clear());
   el.gatewayBaseUrlInput.addEventListener("input", () => {
     resetConnectionState();
     persistInputs();
@@ -1074,7 +994,6 @@ function bindEvents() {
     const raw = el.gatewayBaseUrlInput.value.trim();
     el.gatewayBaseUrlInput.value = raw ? normalizeGatewayBaseUrl(raw) : "";
     persistInputs();
-    scheduleAutoDiagnose();
   });
   el.rememberKeyCheckbox.addEventListener("change", persistInputs);
   el.btnToggleKey.addEventListener("click", () => {
@@ -1088,12 +1007,22 @@ function bindEvents() {
     el.gatewayBaseUrlInput.value = "";
     el.rememberKeyCheckbox.checked = false;
     clearStoredGatewayConfig();
+    modelSkipMemory()?.clear();
     resetConnectionState();
     el.modelSyncStatus.textContent = "저장된 키와 주소를 지웠습니다.";
     log("저장된 API 키와 주소를 지웠습니다.", "ok");
   });
   el.btnDiagnoseGateway.addEventListener("click", handleDiagnose);
-  el.btnSyncModels.addEventListener("click", () => syncModels(false));
+  el.btnSyncModels.addEventListener("click", syncModels);
+  el.btnClearModelSkips.addEventListener("click", () => {
+    modelSkipMemory()?.clear();
+    el.modelSyncStatus.textContent = "건너뛰던 모델을 다음 요청부터 다시 시도해요.";
+    log("하루 한도·없는 모델 기억을 지웠습니다.", "info");
+  });
+  // 고급 설정을 펼칠 때만 모델 목록을 받는다(목록 조회도 요청이라 미리 하지 않음).
+  el.advancedDetails.addEventListener("toggle", () => {
+    if (el.advancedDetails.open && state.syncedModels.length === 0 && providerOf(getConfig()) !== "none") syncModels();
+  });
   el.modelSelect.addEventListener("change", () => {
     const custom = el.modelSelect.value === "__custom__";
     el.customModelInput.classList.toggle("hidden", !custom);
@@ -1112,81 +1041,59 @@ function bindEvents() {
 
   // 처음 화면
   el.btnStartRec.addEventListener("click", startRecording);
-  el.btnPasteTranscript.addEventListener("click", () => {
-    if (el.liveTranscriptTextarea.value.trim() && !window.confirm("지금 대본을 지우고 새 대본을 붙여넣을까요?")) return;
-    resetSession();
-    state.transcriptSource = "paste";
-    goTo("review");
-    syncTranscriptMeta();
-    el.liveTranscriptTextarea.focus();
-  });
   el.btnImportFile.addEventListener("click", () => el.audioFileInput.click());
   el.audioFileInput.addEventListener("change", (e) => importAudioFile(e.target.files?.[0]));
+  el.btnExportHabits.addEventListener("click", exportHabits);
 
   // 녹음 중
   el.btnPauseRec.addEventListener("click", togglePause);
   el.btnStopRec.addEventListener("click", stopRecording);
 
-  // 대본
+  // 정리 중
   el.btnCancelBusy.addEventListener("click", () => state.busy?.controller.abort());
-  el.btnTranscribe.addEventListener("click", transcribeCurrentRecording);
-  el.btnHintSettings.addEventListener("click", () =>
-    openSettings("녹음을 받아적으려면 Gemini 키가 필요해요.", transcribeCurrentRecording)
-  );
-  el.btnUseSpeechBackup.addEventListener("click", useSpeechBackup);
-  el.btnGenerate.addEventListener("click", generateDrafts);
-  el.btnCopyWebLlmPrompt.addEventListener("click", copyWebLlmPrompt);
-  el.btnLabeledSwap.addEventListener("click", swapLabeledRoles);
-
-  el.liveTranscriptTextarea.addEventListener("input", persistTranscriptBackupNow);
-  // 화자 라벨 대본을 붙여넣으면 알아보고 한 줄 형식으로 정리한다. 직접 고칠 때는 다시 읽기만 한다.
-  el.liveTranscriptTextarea.addEventListener("paste", () => setTimeout(() => refreshLabeledTranscript({ rewrite: true }), 0));
-  let labeledTimer = null;
-  el.liveTranscriptTextarea.addEventListener("input", () => {
-    clearTimeout(labeledTimer);
-    labeledTimer = setTimeout(() => refreshLabeledTranscript(), 400);
+  el.btnRetryFailed.addEventListener("click", () => {
+    for (const r of state.job?.segments || []) if (r.state === "failed") r.state = "pending";
+    processJob();
   });
-  const persistIfTranscript = () => {
-    if (el.liveTranscriptTextarea.value.trim()) persistTranscriptBackupNow();
-  };
-  el.missionMemoInput.addEventListener("input", persistIfTranscript);
-  el.checklistInput.addEventListener("input", persistIfTranscript);
+  el.btnContinuePartial.addEventListener("click", () => processJob({ allowMissing: true }));
+  el.btnRetryAnalysis.addEventListener("click", () => (state.transcript ? analyzeAndShow() : processJob()));
+  el.btnUseSpeechText.addEventListener("click", runAnalysisFromSpeech);
+  el.btnHintSettings.addEventListener("click", () => openSettings("녹음을 정리하려면 Gemini 키가 필요해요.", () => processJob()));
+  el.btnCopyWebLlmPrompt.addEventListener("click", copyWebLlmPrompt);
 
-  // 결과
-  el.btnBackToReview.addEventListener("click", () => goTo("review"));
+  // 결과 (탭 전환은 그리기만 한다)
+  el.tabDrafts.addEventListener("click", () => selectTab("drafts"));
+  el.tabReflection.addEventListener("click", () => selectTab("reflection"));
   el.btnNewSession.addEventListener("click", () => {
     resetSession();
     goTo("home");
   });
-  el.btnSwapRoles.addEventListener("click", swapRolesAndRegenerate);
-  // 체크 항목이 바뀌었으면 대본부터 다시 분석하고, 아니면 고른 포인트·말투·분량으로 초안만 다시 쓴다.
-  el.btnRegenerateDrafts.addEventListener("click", () =>
-    el.checklistInput.value.trim() !== state.analyzedChecklist ? generateDrafts() : regenerateDraftsFromPoints()
-  );
-  el.btnAddCustomPoint.addEventListener("click", addCustomPoint);
-  el.customPointInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      addCustomPoint();
+  el.btnSwapRoles.addEventListener("click", swapResultRoles);
+  el.btnRegenerateDrafts.addEventListener("click", regenerateDrafts);
+  const syncDraft = (idx, textarea, counter) => () => {
+    updateCharCount(textarea, counter);
+    const d = state.job?.result?.drafts?.[idx];
+    if (d) {
+      d.text = textarea.value;
+      persistJob();
     }
-  });
-  el.reviewerDraftTextarea.addEventListener("input", () => updateCharCount(el.reviewerDraftTextarea, el.reviewerCharCount));
-  el.revieweeDraftTextarea.addEventListener("input", () => updateCharCount(el.revieweeDraftTextarea, el.revieweeCharCount));
-  el.btnCopyReviewer.addEventListener("click", () => copyTextToClipboard(el.reviewerDraftTextarea.value, el.btnCopyReviewer, "복사"));
-  el.btnCopyReviewee.addEventListener("click", () => copyTextToClipboard(el.revieweeDraftTextarea.value, el.btnCopyReviewee, "복사"));
+  };
+  el.draftTextareaA.addEventListener("input", syncDraft(0, el.draftTextareaA, el.draftCountA));
+  el.draftTextareaB.addEventListener("input", syncDraft(1, el.draftTextareaB, el.draftCountB));
+  el.btnCopyDraftA.addEventListener("click", () => copyTextToClipboard(el.draftTextareaA.value, el.btnCopyDraftA, "복사"));
+  el.btnCopyDraftB.addEventListener("click", () => copyTextToClipboard(el.draftTextareaB.value, el.btnCopyDraftB, "복사"));
 
   // 지난 작업·파기
   el.btnResume.addEventListener("click", resumeLastSession);
   el.btnResumeDiscard.addEventListener("click", () => {
-    if (window.confirm("남아 있는 대본과 녹음을 모두 지울까요? 되돌릴 수 없습니다.")) purgeAll({ keepKey: true });
+    if (window.confirm("남아 있는 대화와 녹음을 모두 지울까요? 내 분석 기록은 남겨요. 되돌릴 수 없습니다.")) purgeAll({ keepKey: true, keepHabits: true });
   });
   el.btnPurgeAll.addEventListener("click", () => {
-    if (window.confirm("대본·녹음·결과와 QR로 받은 키를 모두 지울까요? 되돌릴 수 없습니다.")) purgeAll();
+    if (window.confirm("대화·녹음·내 분석 기록과 QR로 받은 키를 모두 지울까요? 되돌릴 수 없습니다.")) purgeAll();
   });
 
   window.addEventListener("beforeunload", (e) => {
-    const unfinished = recorder.isActive() || Boolean(state.busy) || (el.liveTranscriptTextarea.value.trim() && !state.finalResult);
-    if (unfinished) {
+    if (recorder.isActive() || Boolean(state.busy)) {
       e.preventDefault();
       e.returnValue = "";
     }
@@ -1216,10 +1123,10 @@ async function init() {
   }
   try {
     await checkResumeOnLoad();
+    await refreshHistory();
   } catch (err) {
     log(`지난 작업 확인 실패: ${err.message}`, "warn");
   }
-  if (providerOf(getConfig()) !== "none") syncModels(true);
   log("준비 완료", "info");
 }
 

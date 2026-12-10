@@ -1,29 +1,38 @@
 export const DB_NAME = "peer_feedback_temp_db";
-// 3: 구간 분할용 저장소(active_chunks·extracted_notes)를 지우고 보관 녹음만 남김
-export const DB_VERSION = 3;
+// 4: 대화마다 내 관찰 기록(habit_records)을 따로 보관
+export const DB_VERSION = 4;
 export const STORE_KEPT_AUDIO = "kept_recordings"; // 사용자가 지울 때까지 보관하는 녹음
+export const STORE_HABIT_RECORDS = "habit_records"; // 대화마다 나에 대한 관찰만(상대 발언·대본 전문 없음)
 export const LEGACY_STORES = ["active_chunks", "extracted_notes"];
 
 export const GATEWAY_BASE_URL_STORAGE = "peer_feedback_gateway_base_url";
 export const GATEWAY_KEY_STORAGE = "peer_feedback_key_gateway";
-export const TRANSCRIPT_BACKUP_STORAGE = "peer_feedback_transcript_backup_v1";
+export const TRANSCRIPT_BACKUP_STORAGE = "peer_feedback_transcript_backup_v1"; // 예전 형식(지우기만 함)
+export const SESSION_BACKUP_STORAGE = "peer_feedback_session_v2"; // 조각별 받아적기 진행 상태
 export const WEB_SPEECH_PREF_STORAGE = "peer_feedback_web_speech";
 export const MISSION_PREF_STORAGE = "peer_feedback_mission";
 export const MY_ROLE_PREF_STORAGE = "peer_feedback_my_role"; // 대화 돌아보기에서 고른 '나는 평가자/피평가자'
+export const MODEL_SKIP_STORAGE = "peer_feedback_model_skip_v1"; // 하루 한도에 걸렸거나 없는 모델을 건너뛰는 기억
 
 export const CHUNK_TIMESLICE_MS = 5000; // 5초마다 녹음 조각을 저장
 export const AUDIO_BITRATE_BPS = 24000; // 24kbps 말소리 녹음 (1시간 약 11MB)
+
+// 긴 녹음은 이 길이마다 독립된 파일(조각)로 나눠 받아적는다. 써 보며 조정할 값이다.
+export const SEGMENT_SECONDS = 20 * 60;
+// 다음 조각은 이만큼 일찍 시작해 경계를 두 조각이 함께 담는다(잘린 발언 보존·화자 라벨 잇기용).
+export const SEGMENT_OVERLAP_SECONDS = 20;
+// 다음 조각을 받아적을 때 글로 넘겨줄 앞 조각의 마지막 줄 수
+export const SEGMENT_CONTEXT_LINES = 10;
 
 // Gemini에 녹음을 한 번에(인라인) 보낼 수 있는 원본 크기 상한. 요청 하나는 20MB까지이고 base64로 약 1.33배가 되므로 여유를 둔다.
 export const GEMINI_INLINE_LIMIT_BYTES = 13 * 1024 * 1024;
 export const GEMINI_HOST = "generativelanguage.googleapis.com";
 export const GEMINI_DEFAULT_BASE_URL = `https://${GEMINI_HOST}`;
-// 자동: 기본 모델을 쓰고, 붐비거나(429·5xx) 없을 때만 예비 모델로 넘긴다.
-export const GEMINI_DEFAULT_MODEL = "gemini-4-hydrogen";
-export const GEMINI_BACKUP_MODEL = "gemini-3.8-flash";
-// 그래도 안 되면 낮은 체급까지 차례로 내려간다(3.6 flash부터는 화자 구분이 덜 정확할 수 있음).
-export const GEMINI_AUTO_MODELS = [GEMINI_DEFAULT_MODEL, GEMINI_BACKUP_MODEL, "gemini-3.6-flash", "gemini-3-flash-preview"];
-export const GEMINI_AUTO_CHAIN_TEXT = GEMINI_AUTO_MODELS.slice(1).join(" → ");
+// 작업마다 최신 모델부터 쓴다. 붐비면 같은 모델로 기다렸다 다시 보내고, 하루 한도에 걸렸거나 없는 모델만 건너뛴다.
+export const GEMINI_TRANSCRIBE_MODELS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview"];
+export const GEMINI_ANALYSIS_MODELS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"];
+// 무료 등급의 분당 요청 한도(모델당 5회)를 넘지 않도록 같은 모델 호출 사이에 두는 간격
+export const GEMINI_MIN_CALL_GAP_MS = 12500;
 
 // OpenAI 호환 게이트웨이 기본 CHAT 모델 카탈로그 (구형 2.5 이하 및 비-CHAT 제외)
 export const GATEWAY_MODEL_CATALOG = [

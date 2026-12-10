@@ -1583,3 +1583,65 @@ canvas#waveformCanvas {
   font-size: 0.82rem;
   color: var(--text-subtle);
 }
+
+/* ── 결과 화면 탭 ── */
+.tabs { display: inline-flex; gap: 2px; padding: 3px; background: var(--border); border-radius: 10px; }
+.tab {
+  border: none; background: transparent; padding: 6px 16px; border-radius: 8px;
+  font: inherit; font-size: 0.9rem; color: var(--text-muted); cursor: pointer;
+}
+.tab.is-active { background: var(--surface); color: var(--text); font-weight: 700; box-shadow: 0 1px 2px rgba(17, 24, 39, 0.12); }
+.tab:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+
+/* ── 정리 중: 조각 목록 ── */
+.seg-list { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 6px; }
+.seg-item {
+  display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline;
+  padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-alt); font-size: 0.9rem;
+}
+.seg-item:empty { display: none; }
+.seg-name { font-weight: 600; }
+.seg-state { color: var(--text-muted); }
+.seg-error { flex-basis: 100%; color: var(--danger); font-size: 0.84rem; }
+.seg-item.is-working { border-color: var(--primary); background: var(--primary-soft); }
+.seg-item.is-done .seg-state, p.seg-item.is-done { color: var(--success); }
+.seg-item.is-failed { border-color: var(--danger); background: var(--danger-soft); }
+
+/* ── 대화 돌아보기 ── */
+.refl-top { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 12px; }
+.refl-section + .refl-section { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+.refl-section-title { font-size: 1rem; margin: 0 0 8px; }
+.refl-fact { margin: 8px 0; font-size: 0.9rem; }
+.notice-inline { margin: 8px 0; padding: 8px 12px; border-radius: 8px; background: var(--warn-soft); color: #92400e; font-size: 0.88rem; }
+.person-block { margin-top: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; background: var(--surface); }
+.person-head { cursor: pointer; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+.person-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; background: var(--role-other, #9ca3af); }
+.person-dot.sp-reviewer { background: var(--role-reviewer); }
+.person-dot.sp-reviewee { background: var(--role-reviewee); }
+.habit-list { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 8px; }
+.habit-top { display: grid; grid-template-columns: 9.5em 1fr 3.5em; gap: 10px; align-items: center; font-size: 0.88rem; }
+.habit-name { cursor: help; }
+.habit-track { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; }
+.habit-fill { display: block; height: 100%; background: var(--text-subtle); border-radius: 4px; }
+.habit-count { text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.habit-quote { margin: 4px 0 0 9.5em; padding: 2px 0 2px 10px; border-left: 3px solid var(--border-strong); color: var(--text-muted); font-size: 0.84rem; }
+.suggestion-list { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 8px; }
+.suggestion { padding: 8px 12px; border-radius: 8px; background: var(--primary-soft); }
+.suggestion p { margin: 0; }
+.suggestion .habit-quote { margin-left: 0; }
+@media (max-width: 560px) {
+  .habit-top { grid-template-columns: 7em 1fr 3em; }
+  .habit-quote { margin-left: 0; }
+}
+
+/* ── 읽기 전용 대본 ── */
+.transcript-view { margin: 8px 0 0; padding-left: 3em; max-height: 60vh; overflow: auto; font-size: 0.88rem; }
+.transcript-line { padding: 1px 0; white-space: pre-wrap; }
+.transcript-line::marker { color: var(--text-subtle); font-size: 0.78rem; }
+.section-check { list-style: none; margin: 8px 0 8px -3em; padding: 8px 12px; border-radius: 8px; background: var(--warn-soft); font-size: 0.86rem; }
+
+/* ── 내 분석 기록 ── */
+.history-card { margin-top: 24px; }
+.history-list { margin: 6px 0 0; padding-left: 1.2em; font-size: 0.9rem; color: var(--text-muted); }
+.person-block .refl-block { margin-top: 14px; }
+.person-block .refl-block:first-of-type { margin-top: 10px; }

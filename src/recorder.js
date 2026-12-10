@@ -1,17 +1,28 @@
 // 녹음기: 마이크 하나를 열어
-// - 녹음을 한 파일로 이어 저장하고(보관함),
+// - 녹음을 약 20분마다 새 파일(조각)로 나눠 저장하고(보관함). 다음 조각은 20초 일찍 시작해 경계를 두 파일이 함께 담는다.
 // - 원하면 Chrome 받아적기(Web Speech)를 함께 돌리고,
 // - 일시정지를 뺀 경과 시간·화면 꺼짐 방지·파형을 맡는다.
-import { CHUNK_TIMESLICE_MS } from "./constants.js";
+import { CHUNK_TIMESLICE_MS, SEGMENT_OVERLAP_SECONDS, SEGMENT_SECONDS } from "./constants.js";
 import { createMediaRecorderForStream, getSupportedMimeType } from "./audio.js";
 import { createSpeechController } from "./speech.js";
 import { drawIdleWaveform, startWaveform } from "./ui.js";
 import { generateId } from "./utils.js";
 
-export function createRecorder({ store, speechEnabled, onLine, onInterim, onSpeechStatus, onTick, onLog, waveformCanvas }) {
+export function createRecorder({
+  store,
+  speechEnabled,
+  onLine,
+  onInterim,
+  onSpeechStatus,
+  onTick,
+  onLog,
+  waveformCanvas,
+  segmentSec = SEGMENT_SECONDS,
+  overlapSec = SEGMENT_OVERLAP_SECONDS
+}) {
   let status = "idle"; // idle | recording | paused
   let stream = null;
-  let media = null; // { recorder, recId, startedAt, mime, seq, saveChain }
+  let session = null; // { recId, startedAt, mime, seq, saveChain, segments: [{ index, startSec, recorder }] }
   let elapsedSec = 0;
   let timer = null;
   let stopWaveform = null;
@@ -41,7 +52,8 @@ export function createRecorder({ store, speechEnabled, onLine, onInterim, onSpee
     lock?.release().catch(() => {});
   }
 
-  function startMediaRecorder() {
+  // 조각 하나 = 독립된 MediaRecorder 하나. 그 조각의 저장 단위(timeslice)를 순서대로 이으면 재생 가능한 파일이 된다.
+  function startSegment(index) {
     let recorder;
     try {
       recorder = createMediaRecorderForStream(stream, getSupportedMimeType());
@@ -49,25 +61,50 @@ export function createRecorder({ store, speechEnabled, onLine, onInterim, onSpee
       onLog?.(`녹음 파일을 만들지 못했습니다(받아적기만 진행): ${err.message}`, "warn");
       return;
     }
-    const m = {
-      recorder,
-      recId: generateId("rec"),
-      startedAt: Date.now(),
-      mime: recorder.mimeType || "audio/webm",
-      seq: 0,
-      saveChain: Promise.resolve()
-    };
-    media = m;
-    // 조각은 순서대로 저장해야 이어 붙였을 때 재생 가능한 파일 하나가 된다.
+    const s = session;
+    const seg = { index, startSec: elapsedSec, recorder };
+    s.mime ||= recorder.mimeType || "audio/webm";
+    s.segments.push(seg);
     recorder.ondataavailable = (event) => {
       if (!event.data || event.data.size === 0) return;
-      const chunk = { recId: m.recId, seq: m.seq++, mime: m.mime, blob: event.data, startedAt: m.startedAt, elapsedSec };
-      m.saveChain = m.saveChain
+      const chunk = {
+        recId: s.recId,
+        seq: s.seq++,
+        segment: seg.index,
+        segmentStartSec: seg.startSec,
+        mime: recorder.mimeType || s.mime,
+        blob: event.data,
+        startedAt: s.startedAt,
+        elapsedSec
+      };
+      s.saveChain = s.saveChain
         .then(() => store.saveChunk(chunk))
         .catch((e) => onLog?.(`녹음 저장 경고: ${e.message}`, "warn"));
     };
     recorder.start(CHUNK_TIMESLICE_MS);
-    onLog?.(`녹음 시작 (${m.mime})`, "info");
+    if (status === "paused") recorder.pause();
+    onLog?.(index === 0 ? `녹음 시작 (${s.mime})` : `녹음 조각 ${index + 1} 시작 (${Math.round(seg.startSec / 60)}분부터)`, "info");
+  }
+
+  function stopRecorder(rec) {
+    return new Promise((resolve) => {
+      if (rec.state === "inactive") return resolve();
+      rec.addEventListener("stop", () => resolve(), { once: true });
+      rec.stop();
+    });
+  }
+
+  // 매초: 다음 조각을 겹침만큼 일찍 시작하고, 제 길이를 채운 조각은 닫는다.
+  function rotateSegments() {
+    const s = session;
+    if (!s || s.segments.length === 0) return;
+    const last = s.segments[s.segments.length - 1];
+    if (elapsedSec >= (last.index + 1) * segmentSec - overlapSec) startSegment(last.index + 1);
+    for (const seg of [...s.segments]) {
+      if (seg.recorder.state !== "inactive" && elapsedSec >= (seg.index + 1) * segmentSec && seg !== s.segments[s.segments.length - 1]) {
+        stopRecorder(seg.recorder);
+      }
+    }
   }
 
   /** 마이크를 열고 녹음을 시작한다. startSeconds: 이어 녹음할 때 경과 시간을 이어 센다. */
@@ -77,7 +114,8 @@ export function createRecorder({ store, speechEnabled, onLine, onInterim, onSpee
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     });
     elapsedSec = startSeconds;
-    startMediaRecorder();
+    session = { recId: generateId("rec"), startedAt: Date.now(), mime: "", seq: 0, saveChain: Promise.resolve(), segments: [] };
+    startSegment(0);
     if (waveformCanvas) stopWaveform = startWaveform(waveformCanvas, stream, () => status);
     status = "recording";
     await requestWakeLock();
@@ -95,13 +133,14 @@ export function createRecorder({ store, speechEnabled, onLine, onInterim, onSpee
     timer = setInterval(() => {
       if (status !== "recording") return;
       elapsedSec += 1;
+      rotateSegments();
       onTick?.(elapsedSec);
     }, 1000);
   }
 
   function pause() {
     if (status !== "recording") return;
-    if (media?.recorder.state === "recording") media.recorder.pause();
+    for (const seg of session?.segments || []) if (seg.recorder.state === "recording") seg.recorder.pause();
     status = "paused";
     if (speechOn) speech.stop(true, "일시정지");
     releaseWakeLock();
@@ -109,7 +148,7 @@ export function createRecorder({ store, speechEnabled, onLine, onInterim, onSpee
 
   function resume() {
     if (status !== "paused") return;
-    if (media?.recorder.state === "paused") media.recorder.resume();
+    for (const seg of session?.segments || []) if (seg.recorder.state === "paused") seg.recorder.resume();
     status = "recording";
     requestWakeLock();
     if (speechOn) {
@@ -118,7 +157,7 @@ export function createRecorder({ store, speechEnabled, onLine, onInterim, onSpee
     }
   }
 
-  /** 녹음을 끝내고 저장이 다 끝날 때까지 기다린다. 돌려주는 값: { recId, startedAt, mime, durationSec } | null */
+  /** 녹음을 끝내고 저장이 다 끝날 때까지 기다린다. 돌려주는 값: { recId, startedAt, mime, durationSec, segmentCount } | null */
   async function stop() {
     if (status === "idle") return null;
     status = "idle";
@@ -132,22 +171,18 @@ export function createRecorder({ store, speechEnabled, onLine, onInterim, onSpee
     stopWaveform?.();
     stopWaveform = null;
 
-    const m = media;
-    media = null;
-    if (m) {
-      await new Promise((resolve) => {
-        const finish = () => m.saveChain.then(resolve, resolve);
-        if (m.recorder.state === "inactive") finish();
-        else {
-          m.recorder.onstop = finish;
-          m.recorder.stop();
-        }
-      });
+    const s = session;
+    session = null;
+    if (s) {
+      await Promise.all(s.segments.map((seg) => stopRecorder(seg.recorder)));
+      await s.saveChain.catch(() => {});
     }
     stream?.getTracks().forEach((t) => t.stop());
     stream = null;
     if (waveformCanvas) drawIdleWaveform(waveformCanvas);
-    return m ? { recId: m.recId, startedAt: m.startedAt, mime: m.mime, durationSec: elapsedSec } : null;
+    return s && s.segments.length
+      ? { recId: s.recId, startedAt: s.startedAt, mime: s.mime, durationSec: elapsedSec, segmentCount: s.segments.length }
+      : null;
   }
 
   // 녹음 중 탭이 다시 보이면 꺼진 화면 꺼짐 방지를 다시 건다.
@@ -163,6 +198,6 @@ export function createRecorder({ store, speechEnabled, onLine, onInterim, onSpee
     status: () => status,
     isActive: () => status !== "idle",
     elapsed: () => elapsedSec,
-    activeRecId: () => media?.recId || null
+    activeRecId: () => session?.recId || null
   };
 }

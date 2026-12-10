@@ -7,18 +7,23 @@ import { parseLabeledTranscript } from "../src/transcript.js";
 import {
   buildGeminiRequest,
   callGeminiWithFallback,
+  createCallPacer,
   extractGeminiText,
   geminiModelCandidates,
-  isLowerTierGeminiModel,
   pickGeminiModels,
   prepareGeminiAudio,
-  prepareInlineAudio,
-  runGeminiDiagnostics
+  prepareInlineAudio
 } from "../src/provider-gemini.js";
+import { createModelSkipMemory } from "../src/model-limits.js";
 import { canTranscribeAudio, cleanTranscriptText, providerOf } from "../src/llm.js";
 
 function jsonResponse(status, obj) {
   return new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json" } });
+}
+
+function makeStorage() {
+  const map = new Map();
+  return { getItem: (k) => (map.has(k) ? map.get(k) : null), setItem: (k, v) => map.set(k, String(v)), removeItem: (k) => map.delete(k) };
 }
 
 function textReply(text, finishReason = "STOP") {
@@ -87,27 +92,18 @@ test("pickGeminiModels puts the auto models first, then newer versions, and drop
     { name: "models/gemini-decision-1", supportedGenerationMethods: gen },
     { name: "models/gemini-3.8-live-extended-thinking", supportedGenerationMethods: gen }
   ]);
-  assert.deepEqual(picked, ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-4-neon", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"]);
+  assert.deepEqual(picked, ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-neon", "gemini-3.1-pro-preview"]);
 });
 
-test("geminiModelCandidates: auto steps down Hydrogen → 3.8 → 3.6 → 3 Flash, skipping models the key lacks; a chosen model is used alone", () => {
-  const chain = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview"];
-  assert.deepEqual(geminiModelCandidates({}), chain);
-  // 키의 목록에 자동 모델이 하나도 없으면(목록이 이상하면) 그대로 다 시도한다.
-  assert.deepEqual(geminiModelCandidates({ selectedModel: "auto", syncedModels: ["gemini-3.5-flash-lite"] }), chain);
-  assert.deepEqual(
-    geminiModelCandidates({ selectedModel: "auto", syncedModels: ["gemini-3-flash-preview", "gemini-4-hydrogen", "gemini-3.8-flash"] }),
-    ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3-flash-preview"]
-  );
-  assert.equal(isLowerTierGeminiModel("gemini-3.8-flash"), false);
-  assert.equal(isLowerTierGeminiModel("gemini-3.6-flash"), true);
-  assert.equal(isLowerTierGeminiModel("gemini-4-neon"), false);
-  assert.deepEqual(geminiModelCandidates({ selectedModel: "gemini-4-neon" }), ["gemini-4-neon"]);
+test("geminiModelCandidates: auto uses the newest-first chain for each task; a chosen model is used alone", () => {
+  assert.deepEqual(geminiModelCandidates({ task: "transcribe" }), ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview"]);
+  assert.deepEqual(geminiModelCandidates({}), ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]);
+  assert.deepEqual(geminiModelCandidates({ selectedModel: "gemini-4-neon", task: "transcribe" }), ["gemini-4-neon"]);
   assert.deepEqual(geminiModelCandidates({ selectedModel: "__custom__", customModel: "models/x" }), ["x"]);
   assert.throws(() => geminiModelCandidates({ selectedModel: "__custom__", customModel: " " }));
 });
 
-test("callGeminiWithFallback moves on after 404/429/5xx and stops on key errors", async () => {
+test("callGeminiWithFallback moves on after 404 or an exhausted retry, and stops on key errors", async () => {
   const calls = [];
   const fetchImpl = async (url, init) => {
     calls.push({ url, key: init.headers["x-goog-api-key"] });
@@ -122,9 +118,10 @@ test("callGeminiWithFallback moves on after 404/429/5xx and stops on key errors"
     prompt: "p",
     onModelUsed: (m) => used.push(m),
     retryDelaysMs: [],
+    pacer: null,
     fetchImpl
   });
-  assert.deepEqual(res, { modelId: "m3", text: '{"ok":true}' });
+  assert.deepEqual(res, { modelId: "m3", text: '{"ok":true}', finishReason: "STOP" });
   assert.deepEqual(used, ["m3"]);
   assert.equal(calls.length, 3);
   assert.ok(calls.every((c) => c.key === "test-key"));
@@ -133,35 +130,32 @@ test("callGeminiWithFallback moves on after 404/429/5xx and stops on key errors"
   const badKey = async () =>
     jsonResponse(400, { error: { message: "API key not valid.", details: [{ reason: "API_KEY_INVALID" }] } });
   await assert.rejects(
-    callGeminiWithFallback({ apiKey: "bad", models: ["m1", "m2"], prompt: "p", fetchImpl: badKey }),
+    callGeminiWithFallback({ apiKey: "bad", models: ["m1", "m2"], prompt: "p", pacer: null, fetchImpl: badKey }),
     /Gemini 키가 올바르지 않습니다/
   );
 
   const allBusy = async () => jsonResponse(503, { error: { message: "overloaded" } });
   await assert.rejects(
-    callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2"], prompt: "p", retryDelaysMs: [], fetchImpl: allBusy }),
-    /모두 실패[\s\S]*m1: HTTP 503 · overloaded/
+    callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2"], prompt: "p", retryDelaysMs: [], pacer: null, fetchImpl: allBusy }),
+    (err) => err.allModelsFailed === true && /모두 실패[\s\S]*m1: HTTP 503 · overloaded/.test(err.message)
   );
   await assert.rejects(callGeminiWithFallback({ apiKey: "", models: ["m1"], prompt: "p", fetchImpl: allBusy }), /키를 먼저/);
 });
 
 test("callGeminiWithFallback waits and retries the same model when busy, honoring server hints", async () => {
-  // 503 두 번 뒤 성공: 같은 모델로 2초·6초 기다렸다 다시 보낸다.
+  // 503 두 번 뒤 성공: 같은 모델로 3초·10초 기다렸다 다시 보낸다.
   let n = 0;
   const slept = [];
   const flaky = async () => (++n <= 2 ? jsonResponse(503, { error: { message: "The model is overloaded." } }) : textReply("ok"));
   const res = await callGeminiWithFallback({
-    apiKey: "k",
-    models: ["m1", "m2"],
-    prompt: "p",
-    json: false,
+    apiKey: "k", models: ["m1", "m2"], prompt: "p", json: false, pacer: null,
     sleepImpl: async (ms) => slept.push(ms),
     fetchImpl: flaky
   });
-  assert.deepEqual(res, { modelId: "m1", text: "ok" });
-  assert.deepEqual(slept, [2000, 6000]);
+  assert.equal(res.modelId, "m1");
+  assert.deepEqual(slept, [3000, 10000]);
 
-  // 첫 모델은 3번, 예비 모델은 1번만 다시 보낸다.
+  // 모든 모델이 같은 횟수(3번)까지 다시 보낸다.
   slept.length = 0;
   const tried = [];
   const allBusy = async (url) => {
@@ -169,39 +163,77 @@ test("callGeminiWithFallback waits and retries the same model when busy, honorin
     return jsonResponse(503, { error: { message: "busy" } });
   };
   await assert.rejects(
-    callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2", "m3"], prompt: "p", sleepImpl: async (ms) => slept.push(ms), fetchImpl: allBusy }),
+    callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2"], prompt: "p", pacer: null, sleepImpl: async (ms) => slept.push(ms), fetchImpl: allBusy }),
     /모두 실패/
   );
-  assert.deepEqual(tried, ["m1", "m1", "m1", "m1", "m2", "m2", "m3", "m3"]);
-  assert.deepEqual(slept, [2000, 6000, 15000, 2000, 2000]);
+  assert.deepEqual(tried, ["m1", "m1", "m1", "m1", "m2", "m2", "m2", "m2"]);
+  assert.deepEqual(slept, [3000, 10000, 30000, 3000, 10000, 30000]);
 
-  // Retry-After 헤더가 더 길면 그만큼 기다린다.
+  // 분당 한도 429가 60초 기다리라고 하면 같은 모델로 그만큼 기다린다.
   slept.length = 0;
   let k = 0;
-  const hinted = async () =>
+  const perMinute = async () =>
     ++k === 1
-      ? new Response(JSON.stringify({ error: { message: "busy" } }), { status: 503, headers: { "Retry-After": "10" } })
-      : textReply("ok");
-  await callGeminiWithFallback({ apiKey: "k", models: ["m1"], prompt: "p", json: false, sleepImpl: async (ms) => slept.push(ms), fetchImpl: hinted });
-  assert.deepEqual(slept, [10000]);
-
-  // 30초 넘게 기다리라는 429(일일 한도 등)는 기다리지 않고 다음 모델로 넘어간다.
-  slept.length = 0;
-  const quota = async (url) =>
-    url.includes("/models/m1:")
       ? jsonResponse(429, { error: { message: "quota", details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "60s" }] } })
       : textReply("ok");
-  const q = await callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2"], prompt: "p", json: false, sleepImpl: async (ms) => slept.push(ms), fetchImpl: quota });
-  assert.equal(q.modelId, "m2");
-  assert.deepEqual(slept, []);
+  const q = await callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2"], prompt: "p", json: false, pacer: null, sleepImpl: async (ms) => slept.push(ms), fetchImpl: perMinute });
+  assert.equal(q.modelId, "m1");
+  assert.deepEqual(slept, [60000]);
 
   // 기다리는 중 취소하면 바로 멈춘다.
   const ctrl = new AbortController();
   ctrl.abort();
   await assert.rejects(
-    callGeminiWithFallback({ apiKey: "k", models: ["m1"], prompt: "p", signal: ctrl.signal, fetchImpl: async () => jsonResponse(503, {}) }),
+    callGeminiWithFallback({ apiKey: "k", models: ["m1"], prompt: "p", pacer: null, signal: ctrl.signal, fetchImpl: async () => jsonResponse(503, {}) }),
     (err) => err.name === "AbortError"
   );
+});
+
+test("a per-day 429 skips that model until Pacific midnight, and the next call does not try it", async () => {
+  const storage = makeStorage();
+  const now = Date.UTC(2026, 11, 11, 20, 0); // 태평양 12:00(겨울, UTC-8)
+  const memory = createModelSkipMemory({ storage, now: () => now });
+  const tried = [];
+  const fetchImpl = async (url) => {
+    const model = url.match(/models\/([^:]+):/)[1];
+    tried.push(model);
+    if (model === "m1") {
+      return jsonResponse(429, {
+        error: {
+          message: "quota exceeded",
+          details: [{ "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }] }]
+        }
+      });
+    }
+    return textReply("ok");
+  };
+  const first = await callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2"], prompt: "p", json: false, pacer: null, skipMemory: memory, sleepImpl: async () => {}, fetchImpl });
+  assert.equal(first.modelId, "m2");
+  assert.deepEqual(tried, ["m1", "m2"]); // 하루 한도는 같은 모델로 다시 보내지 않는다
+  assert.equal(memory.get("m1").until, Date.UTC(2026, 11, 12, 8, 0)); // 태평양 자정 = UTC 08:00
+
+  tried.length = 0;
+  await callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2"], prompt: "p", json: false, pacer: null, skipMemory: memory, fetchImpl });
+  assert.deepEqual(tried, ["m2"]);
+
+  // 모든 모델이 건너뛰는 상태면 언제 풀리는지 알린다.
+  memory.remember("m2", { status: 404 });
+  await assert.rejects(
+    callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2"], prompt: "p", pacer: null, skipMemory: memory, fetchImpl }),
+    /무료 한도를 모두 썼어요/
+  );
+});
+
+test("createCallPacer keeps calls to one model at least the minimum gap apart", async () => {
+  let t = 0;
+  const pacer = createCallPacer({ minGapMs: 12500, now: () => t });
+  const slept = [];
+  const sleepImpl = async (ms) => { slept.push(ms); t += ms; };
+  await pacer.wait("m1", { sleepImpl });
+  t += 2500;
+  await pacer.wait("m1", { sleepImpl });
+  await pacer.wait("m2", { sleepImpl }); // 다른 모델은 따로 센다
+  assert.deepEqual(slept, [10000]);
 });
 
 test("buildGeminiRequest refers to an uploaded file by its URI", () => {
@@ -254,34 +286,20 @@ test("prepareGeminiAudio falls back to inline when the upload URL cannot be read
 test("prepareInlineAudio refuses empty and oversized recordings", async () => {
   await assert.rejects(prepareInlineAudio(new Blob([new Uint8Array(10)])), /비어 있습니다/);
   const big = { size: 15 * 1024 * 1024, type: "audio/webm" };
-  await assert.rejects(prepareInlineAudio(big), (err) => err.isTooLarge === true && /AI Studio/.test(err.message));
+  await assert.rejects(prepareInlineAudio(big), (err) => err.isTooLarge === true && /조각으로 나눠/.test(err.message));
 });
 
-test("runGeminiDiagnostics reports a bad key, and a working key with its model", async () => {
-  const bad = await runGeminiDiagnostics({
-    apiKey: "bad",
-    fetchImpl: async () => jsonResponse(400, { error: { message: "API key not valid.", details: [{ reason: "API_KEY_INVALID" }] } })
-  });
-  assert.equal(bad.status, "auth_error");
-
-  const ok = await runGeminiDiagnostics({
-    apiKey: "good",
-    fetchImpl: async (url) =>
-      url.includes("/models?")
-        ? jsonResponse(200, { models: [{ name: "models/gemini-4-hydrogen", supportedGenerationMethods: ["generateContent"] }] })
-        : textReply('{"ok":true}')
-  });
-  assert.equal(ok.status, "text_ready");
-  assert.equal(ok.textProbeModel, "gemini-4-hydrogen");
-  assert.deepEqual(ok.syncedModels, ["gemini-4-hydrogen"]);
-});
-
-test("the audio transcript prompt asks for the labeled line format, and that format parses", () => {
-  const p = buildAudioTranscriptPrompt({ memo: "감성 분석 미션" });
+test("the audio transcript prompt asks for the labeled line format, continues labels across segments, and that format parses", () => {
+  const p = buildAudioTranscriptPrompt();
   assert.match(p.system, /\[mm:ss\] 화자1: 발언/);
-  assert.match(p.user, /감성 분석 미션/);
   assert.match(p.user, /\[첨부\] 대화 음성 1개/);
-  assert.doesNotMatch(p.system, /감성 분석 미션/);
+  assert.doesNotMatch(p.system, /이어 받아적기/);
+
+  const next = buildAudioTranscriptPrompt({ previousLines: ["[19:50] 화자2: 그래서 나눴어요"], overlapSec: 20 });
+  assert.match(next.system, /\[이어 받아적기\]/);
+  assert.match(next.system, /처음 약 20초/);
+  assert.match(next.user, /\[앞 조각 대본 끝\]\n\[19:50\] 화자2: 그래서 나눴어요/);
+  assert.doesNotMatch(next.system, /그래서 나눴어요/);
 
   // Gemini가 코드 블록으로 감싸 보낸 대본도 대본만 남기고, 화자 라벨 대본으로 읽힌다.
   const reply = "```text\n[00:03] 화자1: 이 함수는 왜 나눴어요?\n[00:07] 화자2: 테스트하기 쉬우려고요.\n[01:12] 화자1: 좋네요.\n```";

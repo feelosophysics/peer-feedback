@@ -1,43 +1,38 @@
-// 녹음 보관함. 녹음은 조각(timeslice) 단위로 IndexedDB에 쌓고, 사용자가 지울 때까지 남긴다.
+// 녹음 보관함. 녹음은 조각(segment) 파일들로 이뤄지고, 저장 단위(timeslice)로 IndexedDB에 쌓아 사용자가 지울 때까지 남긴다.
 // IndexedDB를 못 쓰는 환경에서는 이번 탭의 메모리에만 둔다.
 import { STORE_KEPT_AUDIO } from "./constants.js";
 import {
   clearIdbStore,
   deleteKeptRecording,
+  groupKeptSegments,
   listKeptRecordings,
-  loadKeptRecordingBlob,
+  loadKeptSegments,
   saveKeptAudioChunk,
   summarizeKeptChunks
 } from "./storage.js";
 
 export function createRecordingStore({ getDb }) {
-  const ram = new Map(); // recId → { chunks, mime, startedAt, durationSec }
+  const ram = new Map(); // recId → 저장 단위 기록 목록
 
-  /** 조각 하나를 저장한다. 같은 녹음의 조각은 순서대로 이어 붙여야 하므로 호출하는 쪽이 순서를 지킨다. */
-  async function saveChunk({ recId, seq, mime, blob, startedAt, elapsedSec }) {
-    const entry = ram.get(recId) || { chunks: [], mime, startedAt, durationSec: 0 };
-    entry.chunks.push(blob);
-    entry.durationSec = Math.max(entry.durationSec, elapsedSec || 0);
-    ram.set(recId, entry);
-    await saveKeptAudioChunk(getDb(), { recId, seq, mime, blob, startedAt, elapsedSec });
+  /** 저장 단위 하나를 저장한다. 같은 조각의 단위는 순서대로 이어 붙여야 하므로 호출하는 쪽이 순서(seq)를 지킨다. */
+  async function saveChunk(chunk) {
+    const list = ram.get(chunk.recId) || [];
+    list.push({ ...chunk, size: chunk.blob.size });
+    ram.set(chunk.recId, list);
+    await saveKeptAudioChunk(getDb(), chunk);
   }
 
   async function list() {
     if (getDb()) return await listKeptRecordings(getDb());
-    const fake = [];
-    for (const [recId, r] of ram) {
-      r.chunks.forEach((blob, seq) =>
-        fake.push({ recId, seq, mime: r.mime, blob, size: blob.size, startedAt: r.startedAt, elapsedSec: r.durationSec })
-      );
-    }
-    return summarizeKeptChunks(fake);
+    return summarizeKeptChunks([...ram.values()].flat());
   }
 
-  async function loadBlob(recId) {
-    const fromDb = getDb() ? await loadKeptRecordingBlob(getDb(), recId) : null;
-    if (fromDb) return fromDb;
-    const r = ram.get(recId);
-    return r && r.chunks.length ? new Blob(r.chunks, { type: r.mime }) : null;
+  /** 녹음 조각별 파일: [{ segment, startSec, mime, blob }] */
+  async function loadSegments(recId) {
+    const fromDb = getDb() ? await loadKeptSegments(getDb(), recId) : [];
+    if (fromDb.length) return fromDb;
+    const records = ram.get(recId);
+    return records?.length ? groupKeptSegments(records) : [];
   }
 
   async function remove(recId) {
@@ -50,5 +45,5 @@ export function createRecordingStore({ getDb }) {
     ram.clear();
   }
 
-  return { saveChunk, list, loadBlob, remove, clearAll };
+  return { saveChunk, list, loadSegments, remove, clearAll };
 }
