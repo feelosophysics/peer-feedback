@@ -6,6 +6,7 @@ import { isGeminiBaseUrl } from "./utils.js";
 import { callGeminiWithFallback, geminiModelCandidates, prepareGeminiAudio } from "./provider-gemini.js";
 import { callLLMWithFallback, runGatewayDiagnostics } from "./provider-openai.js";
 import { createModelSkipMemory } from "./model-limits.js";
+import { transcribeWithDedicatedModel } from "./provider-transcribe.js";
 
 let skipMemory = null;
 /** 하루 한도·없는 모델을 건너뛰는 기억(이 브라우저에 하나). 저장소가 없는 환경이면 null */
@@ -59,16 +60,25 @@ export async function generateJson({ config, prompt, signal, onLog, onModelUsed 
 }
 
 /**
- * 녹음 조각 하나를 Gemini에 보내 "[mm:ss] 화자1: 발언" 형식의 대본을 받는다.
- * previousLines: 앞 조각 대본의 마지막 줄들(화자 라벨을 이어 쓰게 함). 첫 조각이면 빈 배열.
+ * 녹음 조각 하나를 받아적는다. 먼저 받아적기 전용 모델(화자·단어 시각을 소리에서 잼)로 보내고,
+ * 붐빔이 이어지거나 한도에 걸리면 일반 Gemini 모델에 프롬프트로 받아적게 한다.
+ * 돌려주는 값: { modelId, text, entries? } — 전용 모델이면 entries(단어 시각 포함)를 바로 준다.
+ * previousLines: 앞 조각 대본의 마지막 줄들(일반 모델이 화자 라벨을 이어 쓰게 함). 첫 조각이면 빈 배열.
  */
 export async function transcribeSegment({ config, blob, mission = null, previousLines = [], overlapSec = 0, signal, onLog, onModelUsed }) {
   if (!canTranscribeAudio(config)) throw new Error("녹음 받아적기는 Gemini 키로만 할 수 있습니다.");
+  const dedicated = await transcribeWithDedicatedModel({ apiKey: config.apiKey, blob, mission, signal, onLog, onModelUsed, skipMemory: modelSkipMemory() });
+  if (dedicated) return dedicated;
+  return await transcribeWithPrompt({ config, blob, mission, previousLines, overlapSec, signal, onLog, onModelUsed });
+}
+
+async function transcribeWithPrompt({ config, blob, mission, previousLines, overlapSec, signal, onLog, onModelUsed }) {
   const { audio, cleanup } = await prepareGeminiAudio({ apiKey: config.apiKey, blob, signal, onLog });
   try {
     const { text, modelId } = await callGeminiWithFallback({
       apiKey: config.apiKey,
-      models: geminiModelCandidates({ ...config, task: "transcribe" }),
+      // 고른 모델은 초안·분석용이다. 대체 받아적기는 늘 자동 순서로 해서 분석 모델의 하루 한도를 아낀다.
+      models: geminiModelCandidates({ task: "transcribe" }),
       prompt: buildAudioTranscriptPrompt({ mission, previousLines, overlapSec }),
       audio,
       json: false,

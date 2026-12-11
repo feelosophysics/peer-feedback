@@ -96,7 +96,8 @@ test("pickGeminiModels puts the auto models first, then newer versions, and drop
 });
 
 test("geminiModelCandidates: auto uses the newest-first chain for each task; a chosen model is used alone", () => {
-  assert.deepEqual(geminiModelCandidates({ task: "transcribe" }), ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview"]);
+  // 받아적기 순서는 전용 모델이 실패했을 때의 대체 순서라 초안·분석 1순위(Hydrogen)를 맨 뒤에 둔다.
+  assert.deepEqual(geminiModelCandidates({ task: "transcribe" }), ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-4-hydrogen"]);
   assert.deepEqual(geminiModelCandidates({}), ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]);
   assert.deepEqual(geminiModelCandidates({ selectedModel: "gemini-4-neon", task: "transcribe" }), ["gemini-4-neon"]);
   assert.deepEqual(geminiModelCandidates({ selectedModel: "__custom__", customModel: "models/x" }), ["x"]);

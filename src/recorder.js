@@ -1,5 +1,5 @@
 // 녹음기: 마이크 하나를 열어
-// - 녹음을 약 20분마다 새 파일(조각)로 나눠 저장하고(보관함). 다음 조각은 20초 일찍 시작해 경계를 두 파일이 함께 담는다.
+// - 녹음을 약 13분 30초마다 새 파일(조각)로 나눠 저장하고(보관함). 다음 조각은 30초 일찍 시작해 경계를 두 파일이 함께 담는다.
 // - 원하면 Chrome 받아적기(Web Speech)를 함께 돌리고,
 // - 일시정지를 뺀 경과 시간·화면 꺼짐 방지·파형을 맡는다.
 import { CHUNK_TIMESLICE_MS, SEGMENT_OVERLAP_SECONDS, SEGMENT_SECONDS } from "./constants.js";
@@ -24,6 +24,9 @@ export function createRecorder({
   let stream = null;
   let session = null; // { recId, startedAt, mime, seq, saveChain, segments: [{ index, startSec, recorder }] }
   let elapsedSec = 0;
+  // 경과 시간은 시계로 잰다. 탭이 가려지면 1초 타이머가 늦게 불려 횟수로 세면 실제보다 덜 센다.
+  let baseSec = 0; // 마지막으로 멈춘 때까지 녹음한 시간
+  let runStartedAt = null; // 녹음 중이면 이번에 시작·재개한 시각(performance.now), 멈췄으면 null
   let timer = null;
   let stopWaveform = null;
   let wakeLock = null;
@@ -114,6 +117,8 @@ export function createRecorder({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     });
     elapsedSec = startSeconds;
+    baseSec = startSeconds;
+    runStartedAt = performance.now();
     session = { recId: generateId("rec"), startedAt: Date.now(), mime: "", seq: 0, saveChain: Promise.resolve(), segments: [] };
     startSegment(0);
     if (waveformCanvas) stopWaveform = startWaveform(waveformCanvas, stream, () => status);
@@ -132,14 +137,22 @@ export function createRecorder({
     clearInterval(timer);
     timer = setInterval(() => {
       if (status !== "recording") return;
-      elapsedSec += 1;
+      elapsedSec = measureElapsed();
       rotateSegments();
       onTick?.(elapsedSec);
     }, 1000);
   }
 
+  function measureElapsed() {
+    const running = runStartedAt === null ? 0 : (performance.now() - runStartedAt) / 1000;
+    return Math.floor(baseSec + running);
+  }
+
   function pause() {
     if (status !== "recording") return;
+    baseSec += (performance.now() - runStartedAt) / 1000;
+    runStartedAt = null;
+    elapsedSec = measureElapsed();
     for (const seg of session?.segments || []) if (seg.recorder.state === "recording") seg.recorder.pause();
     status = "paused";
     if (speechOn) speech.stop(true, "일시정지");
@@ -149,6 +162,7 @@ export function createRecorder({
   function resume() {
     if (status !== "paused") return;
     for (const seg of session?.segments || []) if (seg.recorder.state === "paused") seg.recorder.resume();
+    runStartedAt = performance.now();
     status = "recording";
     requestWakeLock();
     if (speechOn) {
@@ -160,6 +174,7 @@ export function createRecorder({
   /** 녹음을 끝내고 저장이 다 끝날 때까지 기다린다. 돌려주는 값: { recId, startedAt, mime, durationSec, segmentCount } | null */
   async function stop() {
     if (status === "idle") return null;
+    if (status === "recording") elapsedSec = measureElapsed();
     status = "idle";
     clearInterval(timer);
     timer = null;

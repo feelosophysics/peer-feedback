@@ -1,5 +1,5 @@
 // 긴 녹음을 조각으로 받아적은 뒤 하나의 대본으로 잇는다. 모두 순수 함수다.
-// 조각 i+1은 조각 i의 끝 약 20초를 함께 담는다. 그 겹친 구간의 글을 맞춰 보고
+// 조각 i+1은 조각 i의 끝 약 30초를 함께 담는다. 그 겹친 구간의 단어 시각(없으면 글)을 맞춰 보고
 // - 다음 조각의 화자 라벨을 앞 조각의 라벨로 맞추고(화자1·2가 뒤바뀌어 나와도 바로잡음)
 // - 두 번 적힌 줄은 한 번만 남긴다(경계에서 잘린 쪽보다 온전한 쪽을 남김).
 import { SEGMENT_OVERLAP_SECONDS, SEGMENT_SECONDS } from "./constants.js";
@@ -79,6 +79,11 @@ export function inferLabelMapping(prevEntries, nextEntries, pairs) {
     votes[from] ||= {};
     votes[from][to] = (votes[from][to] || 0) + 1;
   }
+  return mappingFromVotes(votes, prevLabels, nextLabels);
+}
+
+/** 짝의 투표(votes[다음 라벨][앞 라벨] = 표 수)로 라벨 대응을 정한다. 겹친 구간에서 말하지 않은 라벨은 두 사람 대화면 남은 라벨끼리 잇는다. */
+function mappingFromVotes(votes, prevLabels, nextLabels) {
   const mapping = {};
   let conflict = false;
   for (const [from, counts] of Object.entries(votes)) {
@@ -100,15 +105,165 @@ export function inferLabelMapping(prevEntries, nextEntries, pairs) {
   return { mapping, status: conflict ? "conflict" : "matched" };
 }
 
+// 두 조각에서 같은 단어로 볼 시작 시각 차이(초). 시험에서 같은 단어의 차이는 최대 0.22초였다.
+const WORD_MATCH_TOLERANCE_SEC = 0.5;
+// 시각으로 잇기에 필요한 최소 짝 수. 이보다 적으면 글 비교로 잇는다.
+const MIN_WORD_PAIRS = 3;
+
+/** [from, to) 구간에서 시작한 단어를 줄의 화자와 함께 시각 순으로 모은다. */
+function wordsInWindow(entries, from, to) {
+  const out = [];
+  for (const e of entries) {
+    for (const w of e.words || []) {
+      if (Number.isFinite(w.start) && w.start >= from && w.start < to) out.push({ ...w, speaker: e.speaker });
+    }
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
+/** 겹친 구간에서 글자가 같고 시작 시각이 가까운 단어끼리 순서대로 짝짓는다. */
+export function matchWordsByTime(prevWords, nextWords, tolerance = WORD_MATCH_TOLERANCE_SEC) {
+  const pairs = [];
+  let j = 0;
+  for (const p of prevWords) {
+    while (j < nextWords.length && nextWords[j].start < p.start - tolerance) j++;
+    const key = normalizeForMatch(p.text);
+    if (!key) continue;
+    for (let k = j; k < nextWords.length && nextWords[k].start <= p.start + tolerance; k++) {
+      if (normalizeForMatch(nextWords[k].text) === key) {
+        pairs.push({ prev: p, next: nextWords[k] });
+        j = k + 1;
+        break;
+      }
+    }
+  }
+  return pairs;
+}
+
+/** 겹친 구간 안에서 앞 조각 단어 사이가 가장 오래 빈 곳의 가운데 시각. 단어가 없으면 구간 가운데 */
+export function chooseCutTime(words, windowStart, windowEnd) {
+  let best = { gap: -1, at: (windowStart + windowEnd) / 2 };
+  for (let i = 1; i < words.length; i++) {
+    const prevEnd = Number.isFinite(words[i - 1].end) ? words[i - 1].end : words[i - 1].start;
+    const gap = words[i].start - prevEnd;
+    if (gap > best.gap) best = { gap, at: (prevEnd + words[i].start) / 2 };
+  }
+  return best.at;
+}
+
+// 조각 시작 시각이 이만큼까지 어긋나도 보정한다.
+const MAX_DRIFT_SEC = 4;
+
+/**
+ * 다음 조각이 앞 조각보다 몇 초 늦게(+) 또는 이르게(-) 적혔는지 추정한다.
+ * 글자가 같은 단어끼리 MAX_DRIFT_SEC 안의 시각 차이를 모두 모아, 가장 많이 몰린 값 근처의 중앙값을 쓴다.
+ * 근거가 모자라면 0
+ */
+export function estimateDrift(prevWords, nextWords) {
+  const diffs = [];
+  for (const p of prevWords) {
+    const key = normalizeForMatch(p.text);
+    if (key.length < 2) continue; // 한 글자 말(네, 음)은 어디에나 있어 근거로 약하다
+    for (const n of nextWords) {
+      const d = n.start - p.start;
+      if (Math.abs(d) <= MAX_DRIFT_SEC && normalizeForMatch(n.text) === key) diffs.push(d);
+    }
+  }
+  if (diffs.length < MIN_WORD_PAIRS) return 0;
+  // 우연히 같은 단어가 섞여도 흔들리지 않게, 0.5초 폭 안에 가장 많은 차이가 모인 곳을 고른다.
+  let best = [];
+  for (const d of diffs) {
+    const near = diffs.filter((x) => Math.abs(x - d) <= WORD_MATCH_TOLERANCE_SEC / 2);
+    if (near.length > best.length) best = near;
+  }
+  if (best.length < MIN_WORD_PAIRS) return 0;
+  const sorted = [...best].sort((a, b) => a - b);
+  const median = sorted[sorted.length >> 1];
+  return Math.abs(median) < 0.05 ? 0 : median;
+}
+
+function shiftEntries(entries, by) {
+  const move = (t) => (Number.isFinite(t) ? t + by : t);
+  return entries.map((e) => ({
+    ...e,
+    start: move(e.start),
+    end: move(e.end),
+    ...(Array.isArray(e.words) ? { words: e.words.map((w) => ({ ...w, start: move(w.start), end: move(w.end) })) } : {})
+  }));
+}
+
+/** 줄에서 조건에 맞는 단어만 남긴다. 단어가 하나도 안 남으면 null */
+function keepWords(entry, test) {
+  const words = entry.words.filter(test);
+  if (words.length === 0) return null;
+  if (words.length === entry.words.length) return entry;
+  return { ...entry, words, start: words[0].start, end: words.at(-1).end ?? words.at(-1).start, text: words.map((w) => w.text).join(" ") };
+}
+
+/**
+ * 단어 시각으로 다음 조각을 잇는다: 겹친 구간의 같은 단어로 화자 라벨을 맞추고, 그 구간에서 가장 오래 쉰 곳을 잘라
+ * 앞은 앞 조각, 뒤는 다음 조각의 단어를 쓴다. 짝이 모자라면 null(글 비교로 잇게 함).
+ */
+function appendByWordTime(prevEntries, rawShifted, { windowStart, windowEnd }) {
+  const prevWindow = wordsInWindow(prevEntries, windowStart, windowEnd);
+  if (prevWindow.length === 0) return null;
+  // 녹음 조각의 시작 시각은 1초 단위로 재고 녹음기 시작 지연도 있어 몇 초 어긋날 수 있다. 같은 글자 단어의 시각 차이로 먼저 보정한다.
+  const drift = estimateDrift(prevWindow, wordsInWindow(rawShifted, windowStart - MAX_DRIFT_SEC, windowEnd + MAX_DRIFT_SEC));
+  const shifted = drift ? shiftEntries(rawShifted, -drift) : rawShifted;
+  const nextWindow = wordsInWindow(shifted, windowStart, windowEnd);
+  if (nextWindow.length === 0) return null;
+  const pairs = matchWordsByTime(prevWindow, nextWindow);
+  if (pairs.length < MIN_WORD_PAIRS) return null;
+
+  const votes = {};
+  for (const { prev, next } of pairs) {
+    votes[next.speaker] ||= {};
+    votes[next.speaker][prev.speaker] = (votes[next.speaker][prev.speaker] || 0) + 1;
+  }
+  const prevLabels = [...new Set(prevEntries.map((e) => e.speaker))];
+  const nextLabels = [...new Set(shifted.map((e) => e.speaker))];
+  const { mapping, status } = mappingFromVotes(votes, prevLabels, nextLabels);
+
+  const cutAt = chooseCutTime(prevWindow, windowStart, windowEnd);
+  const kept = [];
+  for (const e of prevEntries) {
+    if (Array.isArray(e.words) && e.words.length) {
+      const part = keepWords(e, (w) => !Number.isFinite(w.start) || w.start < cutAt);
+      if (part) kept.push(part);
+    } else if (!Number.isFinite(e.start) || e.start < cutAt) {
+      kept.push(e);
+    }
+  }
+  const added = [];
+  let dropped = 0;
+  for (const e of shifted) {
+    const relabeled = { ...e, speaker: mapping[e.speaker] || e.speaker };
+    const part = Array.isArray(e.words) && e.words.length
+      ? keepWords(relabeled, (w) => Number.isFinite(w.start) && w.start >= cutAt)
+      : Number.isFinite(e.start) && e.start >= cutAt ? relabeled : null;
+    if (part) added.push(part);
+    else dropped += 1;
+  }
+  // 자른 곳 앞뒤가 같은 화자면 한 줄로 합친다.
+  const last = kept.at(-1);
+  if (last && added[0] && last.speaker === added[0].speaker && Array.isArray(last.words) && Array.isArray(added[0].words)) {
+    const first = added.shift();
+    kept[kept.length - 1] = { ...last, words: [...last.words, ...first.words], end: first.end, text: `${last.text} ${first.text}` };
+  }
+  return { entries: [...kept, ...added], status, mapping, dropped };
+}
+
 /**
  * 앞까지 이어 붙인 줄(prevEntries)에 다음 조각의 줄을 잇는다. next의 시각은 그 조각 시작 기준이라 offsetSec를 더한다.
  * 돌려주는 값: { entries, status, mapping, dropped }
  */
-export function appendSegment(prevEntries, nextEntries, { offsetSec = 0, section = 0, afterGap = false } = {}) {
+export function appendSegment(prevEntries, nextEntries, { offsetSec = 0, section = 0, afterGap = false, overlapSec = SEGMENT_OVERLAP_SECONDS } = {}) {
+  const shift = (t) => (Number.isFinite(t) ? t + offsetSec : null);
   const shifted = nextEntries.map((e) => ({
     ...e,
-    start: Number.isFinite(e.start) ? e.start + offsetSec : null,
-    end: Number.isFinite(e.end) ? e.end + offsetSec : null,
+    start: shift(e.start),
+    end: shift(e.end),
+    ...(Array.isArray(e.words) ? { words: e.words.map((w) => ({ ...w, start: shift(w.start), end: shift(w.end) })) } : {}),
     section
   }));
   if (prevEntries.length === 0) return { entries: shifted, status: "first", mapping: {}, dropped: 0 };
@@ -116,6 +271,9 @@ export function appendSegment(prevEntries, nextEntries, { offsetSec = 0, section
     // 빈 조각 뒤라 겹친 녹음이 없다. 앞 대본 끝줄을 글로 주어 라벨을 이어 쓰게 했으므로 그대로 믿되, 확인 표시를 남긴다.
     return { entries: [...prevEntries, ...shifted], status: "gap", mapping: {}, dropped: 0 };
   }
+  // 두 조각 모두 단어 시각이 있으면(받아적기 전용 모델) 시각으로 잇는다. 짝이 너무 적으면 글 비교로 돌아간다.
+  const byTime = appendByWordTime(prevEntries, shifted, { windowStart: offsetSec, windowEnd: offsetSec + overlapSec });
+  if (byTime) return byTime;
   const pairs = findOverlapPairs(prevEntries, shifted);
   const { mapping, status } = inferLabelMapping(prevEntries, shifted, pairs);
   const relabeled = shifted.map((e) => ({ ...e, speaker: mapping[e.speaker] || e.speaker }));
@@ -152,7 +310,8 @@ export function mergeSegments(segments = []) {
     sections.push({ index: seg.index, startSec: seg.startSec, status: res.status, missing: false, dropped: res.dropped });
     afterGap = false;
   }
-  return { entries, sections };
+  // 단어 시각은 조각 잇기에만 쓰므로 이은 대본에는 남기지 않는다.
+  return { entries: entries.map(({ words, ...e }) => e), sections };
 }
 
 /** 확인이 필요한 구간인지 */

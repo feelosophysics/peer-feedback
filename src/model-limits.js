@@ -44,7 +44,7 @@ export function classifyLimitError(err) {
   if (err.status === 404) return "missing";
   if (err.status === 429) {
     const names = (err.quotaIds || []).join(" ");
-    if (/per\s*day|perday|daily/i.test(names)) return "daily";
+    if (/per[\s_-]*day|daily/i.test(names)) return "daily";
   }
   return "";
 }

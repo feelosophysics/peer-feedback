@@ -13,6 +13,7 @@ import {
   textSimilarity
 } from "../src/chunking.js";
 import { assembleTranscript, contextLinesBefore, transcribeSegments } from "../src/pipeline.js";
+import { SEGMENT_OVERLAP_SECONDS } from "../src/constants.js";
 import { createModelSkipMemory, nextPacificMidnight, classifyLimitError } from "../src/model-limits.js";
 
 const line = (speaker, text, start = null) => ({ speaker, text, start, end: null });
@@ -84,9 +85,13 @@ test("planSegments overlaps the next segment and folds a very short tail into th
   const tail = planSegments(2410, { segmentSec: 1200, overlapSec: 20 });
   assert.equal(tail.length, 2);
   assert.equal(tail[1].endSec, 2410);
-  // 2시간 녹음: 받아적기 6번 + 초안·분석 1번
-  assert.equal(planSegments(7200).length, 6);
-  assert.equal(estimateCallCount(6), 7);
+  // 2시간 녹음: 받아적기 9번 + 초안·분석 1번
+  assert.equal(planSegments(7200).length, 9);
+  assert.equal(estimateCallCount(9), 10);
+  // 받아적기 전용 모델은 화자 분리를 켜면 요청당 15분까지라, 어떤 길이든 조각이 900초를 넘지 않는다.
+  for (let total = 60; total <= 4 * 3600; total += 7) {
+    for (const p of planSegments(total)) assert.ok(p.endSec - p.startSec <= 900, `${total}초 녹음의 조각 ${p.index}`);
+  }
 });
 
 test("transcribeSegments skips done segments, keeps going after a failure, and passes the previous lines", async () => {
@@ -105,7 +110,7 @@ test("transcribeSegments skips done segments, keeps going after a failure, and p
   const segments = [0, 1, 2].map((index) => ({ index, startSec: index * 1180, blob: null }));
   const results = await transcribeSegments({ segments, transcribe });
   assert.deepEqual(results.map((r) => r.state), ["done", "failed", "done"]);
-  assert.equal(seen[1].overlapSec, 20); // 앞 조각이 성공했으니 녹음이 겹친다
+  assert.equal(seen[1].overlapSec, SEGMENT_OVERLAP_SECONDS); // 앞 조각이 성공했으니 녹음이 겹친다
   assert.deepEqual(seen[1].previousLines, ["화자1: 처음 조각입니다", "화자2: 네 맞아요"]);
   assert.equal(seen[2].overlapSec, 0); // 앞 조각이 빠졌으니 글 맥락만
   assert.equal(seen[2].previousLines.length, 2);

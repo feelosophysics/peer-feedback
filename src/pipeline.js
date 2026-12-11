@@ -22,43 +22,52 @@ export function contextLinesBefore(results, index, count = SEGMENT_CONTEXT_LINES
 }
 
 /**
- * 아직 받아적지 않은(또는 실패한) 조각을 차례로 받아적는다. 성공한 조각은 다시 부르지 않는다.
+ * 아직 받아적지 않은(또는 실패한) 조각을 받아적는다. 성공한 조각은 다시 부르지 않는다.
+ * 조각 concurrency개를 동시에 보낸다(받아적기 전용 모델은 앞 조각 맥락이 필요 없다).
  * segments: [{ index, startSec, blob }], results: [{ index, startSec, state, modelId, text, entries, error }]
- * transcribe({ blob, previousLines, overlapSec }) → { text, modelId }
- * 한 조각이 실패해도 다음 조각으로 넘어간다(그 조각만 나중에 다시 받아적을 수 있게).
+ * transcribe({ blob, previousLines, overlapSec, index }) → { text, modelId, entries? } — entries가 있으면 글을 다시 읽지 않는다.
+ * 한 조각이 실패해도 다른 조각은 계속한다(그 조각만 나중에 다시 받아적을 수 있게).
+ * 취소되면 새 조각을 시작하지 않고, 보낸 조각이 모두 멈춘 뒤 AbortError를 던진다.
  */
-export async function transcribeSegments({ segments, results = [], transcribe, onProgress, signal }) {
+export async function transcribeSegments({ segments, results = [], transcribe, onProgress, signal, concurrency = 1 }) {
   const byIndex = new Map(results.map((r) => [r.index, { ...r }]));
   for (const seg of segments) {
     if (!byIndex.has(seg.index)) byIndex.set(seg.index, { index: seg.index, startSec: seg.startSec, state: "pending" });
   }
   const ordered = () => [...byIndex.values()].sort((a, b) => a.index - b.index);
-  for (const seg of [...segments].sort((a, b) => a.index - b.index)) {
+  const queue = [...segments].sort((a, b) => a.index - b.index).filter((s) => byIndex.get(s.index).state !== "done");
+  let aborted = null;
+
+  async function runOne(seg) {
     const cur = byIndex.get(seg.index);
-    if (cur.state === "done") continue;
-    if (signal?.aborted) break;
     cur.state = "working";
     cur.error = "";
     onProgress?.(ordered());
+    // 일반 모델로 받아적게 될 때 쓰는 맥락: 지금까지 끝난 앞 조각의 끝줄, 바로 앞 조각이 끝났을 때만 녹음 겹침 안내
     const previousLines = contextLinesBefore(ordered(), seg.index);
-    // 바로 앞 조각이 성공했을 때만 녹음이 겹친다(앞 조각이 빠졌으면 글 맥락만 넘김).
     const prev = byIndex.get(seg.index - 1);
     const overlapSec = seg.index > 0 && prev?.state === "done" ? SEGMENT_OVERLAP_SECONDS : 0;
     try {
-      const { text, modelId } = await transcribe({ blob: seg.blob, previousLines, overlapSec, index: seg.index });
-      const entries = parseSegmentText(text);
+      const res = await transcribe({ blob: seg.blob, previousLines, overlapSec, index: seg.index });
+      const entries = Array.isArray(res.entries) ? res.entries : parseSegmentText(res.text);
       if (!entries || entries.length === 0) throw new Error("받아적은 글에서 화자 라벨을 찾지 못했습니다.");
-      Object.assign(cur, { state: "done", modelId, text, entries });
+      Object.assign(cur, { state: "done", modelId: res.modelId, text: res.text, entries });
     } catch (err) {
       if (err.name === "AbortError") {
         cur.state = "pending";
-        onProgress?.(ordered());
-        throw err;
+        aborted ||= err;
+      } else {
+        Object.assign(cur, { state: "failed", error: err.message });
       }
-      Object.assign(cur, { state: "failed", error: err.message });
     }
     onProgress?.(ordered());
   }
+
+  async function worker() {
+    while (queue.length && !aborted && !signal?.aborted) await runOne(queue.shift());
+  }
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, queue.length)) }, worker));
+  if (aborted) throw aborted;
   return ordered();
 }
 

@@ -260,10 +260,10 @@
           <span>녹음 중 Chrome 받아적기도 함께 켜기 (보조 대본 · 음성이 Google 음성인식 서버로 갑니다)</span>
         </label>
         <div class="field">
-          <label for="modelSelect">모델</label>
+          <label for="modelSelect">초안·분석 모델</label>
           <select id="modelSelect"></select>
           <input id="customModelInput" class="hidden" type="text" placeholder="예: gemini-4-neon" />
-          <span id="modelSyncStatus" class="help-text">'모델 목록 받기'를 누르면 이 키로 쓸 수 있는 모델을 보여 줘요.</span>
+          <span id="modelSyncStatus" class="help-text">받아적기는 전용 모델(gemini-transcribe-1)이 맡아요. '모델 목록 받기'를 누르면 이 키로 쓸 수 있는 모델을 보여 줘요.</span>
         </div>
         <div class="action-row">
           <button id="btnDiagnoseGateway" class="btn-secondary btn-sm hidden" type="button">게이트웨이 연결 확인</button>

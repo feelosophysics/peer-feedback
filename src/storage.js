@@ -55,7 +55,7 @@ export async function clearIdbStore(db, storeName) {
 }
 
 // ── 내려받기용 녹음 보관 ──
-// 녹음 하나(recId)는 약 20분짜리 녹음 조각(segment) 여러 개로 이뤄지고, 조각마다 timeslice 단위로 나눠 저장한다.
+// 녹음 하나(recId)는 약 14분짜리 녹음 조각(segment) 여러 개로 이뤄지고, 조각마다 timeslice 단위로 나눠 저장한다.
 // 같은 조각(같은 MediaRecorder)의 단위를 순서대로 이으면 재생 가능한 파일 하나가 된다(첫 단위에 머리 정보가 있음).
 // 예전 기록에는 segment가 없어 조각 0으로 읽는다. 사용자가 지울 때까지 남겨 둔다.
 export async function saveKeptAudioChunk(db, { recId, seq, segment = 0, segmentStartSec = 0, mime, blob, startedAt, elapsedSec = 0 }) {

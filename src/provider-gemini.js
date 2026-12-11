@@ -70,7 +70,7 @@ export function pickGeminiModels(rawModels = []) {
         isGatewayChatModelAllowed(id) &&
         !/live|translate|thinking-exp|learnlm|image|robotics|omni/i.test(id)
     );
-  const autoList = [...new Set([...GEMINI_TRANSCRIBE_MODELS, ...GEMINI_ANALYSIS_MODELS])];
+  const autoList = [...new Set([...GEMINI_ANALYSIS_MODELS, ...GEMINI_TRANSCRIBE_MODELS])];
   const autoRank = (id) => {
     const i = autoList.indexOf(id);
     return i < 0 ? autoList.length : i;

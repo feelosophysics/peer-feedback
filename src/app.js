@@ -1,8 +1,8 @@
 // 화면 흐름: 처음(home) → 녹음 중(recording) → 정리 중(process) → 결과(result: 초안 / 대화 돌아보기 탭)
-// - 녹음은 약 20분짜리 조각 파일로 보관함(recordings.js)에 남고, 조각마다 Gemini가 화자를 구분해 받아적는다.
+// - 녹음은 약 14분짜리 조각 파일로 보관함(recordings.js)에 남고, 조각마다 받아적기 전용 모델(gemini-transcribe-1)이 화자를 구분해 받아적는다.
 // - 조각 대본을 하나로 이은 뒤 한 번의 호출로 초안 두 개(화자 기준)와 두 사람의 말하기 관찰을 받는다.
 // - 탭 전환·역할 바꾸기·'나는' 고르기는 모델을 부르지 않고 브라우저에서 다시 그린다.
-import { GEMINI_DEFAULT_BASE_URL, SEGMENT_SECONDS, STORE_HABIT_RECORDS } from "./constants.js";
+import { GEMINI_DEFAULT_BASE_URL, SEGMENT_SECONDS, STORE_HABIT_RECORDS, TRANSCRIBE_CONCURRENCY } from "./constants.js";
 import { estimateCallCount, planSegments, swapSectionLabels } from "./chunking.js";
 import { buildAnalysis, buildObservationRecord, recordsToMarkdown, swapRoles } from "./habits.js";
 import { buildTimelineFromMarks } from "./metrics.js";
@@ -529,19 +529,22 @@ async function processJob({ allowMissing = false } = {}) {
   const todo = job.segments.filter((r) => r.state !== "done").length;
   if (todo > 0 && !allowMissing) {
     try {
-      await runBusy(`조각 ${segments.length}개를 받아적는 중… 조각마다 1–3분쯤 걸려요`, async (signal) => {
+      await runBusy(`조각 ${segments.length}개를 받아적는 중… 조각마다 20초–1분쯤 걸려요`, async (signal) => {
         job.segments = await transcribeSegments({
           segments,
           results: job.segments,
           signal,
-          transcribe: ({ blob, previousLines, overlapSec, index }) => {
-            setBusyText(`조각 ${index + 1}/${segments.length} 받아적는 중…`);
-            return transcribeSegment({ config: getConfig(), blob, mission: jobMission(), previousLines, overlapSec, ...llmHooks(signal) });
-          },
+          concurrency: TRANSCRIBE_CONCURRENCY,
+          transcribe: ({ blob, previousLines, overlapSec }) =>
+            transcribeSegment({ config: getConfig(), blob, mission: jobMission(), previousLines, overlapSec, ...llmHooks(signal) }),
           onProgress: (results) => {
+            // 조각을 동시에 받아적으므로, 다른 작업으로 바뀐 뒤 늦게 끝난 조각은 화면에 쓰지 않는다.
+            if (state.job !== job) return;
             job.segments = results;
             renderSegmentList(el.segmentList, results);
             persistJob();
+            const doneCount = results.filter((r) => r.state === "done").length;
+            setBusyText(`조각 ${segments.length}개 중 ${doneCount}개 받아적음…`);
           }
         });
       });

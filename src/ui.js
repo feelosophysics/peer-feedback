@@ -223,7 +223,7 @@ export function renderModelSelectOptions(el, syncedModels = [], provider = "open
   const autoOpt = document.createElement("option");
   autoOpt.value = "auto";
   autoOpt.textContent = provider === "gemini"
-    ? `자동: 최신 모델부터 (${GEMINI_TRANSCRIBE_MODELS[0]} → …)`
+    ? `자동: 최신 모델부터 (${GEMINI_ANALYSIS_MODELS[0]} → …)`
     : "자동 (가볍고 빠른 모델 우선)";
   el.modelSelect.appendChild(autoOpt);
 
