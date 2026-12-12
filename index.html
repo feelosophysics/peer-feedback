@@ -48,7 +48,7 @@
         <h1 class="hero-title">대화를 녹음하면<br />서로에게 남길 피드백 초안과<br />내 말하기 돌아보기를 만들어요</h1>
         <p class="hero-sub">녹음 → 자동으로 받아적기 → 초안 두 개 + 대화 돌아보기</p>
         <button id="btnStartRec" class="btn-record" type="button">● 녹음 시작</button>
-        <p class="hero-note">녹음 전에 상대에게 녹음한다고 알려 주세요.</p>
+        <p class="hero-note">녹음 전에 상대에게 알리고 동의를 받아 주세요. 녹음은 대화하는 동안에도 약 14분마다 Google(Gemini)로 보내 받아적어요. 녹음을 중간에 지워도 이미 보낸 부분은 되돌릴 수 없어요.</p>
       </div>
       <div class="hero-alt">
         <span>이미 녹음 파일이 있나요?</span>
@@ -76,6 +76,7 @@
           <button id="btnPauseRec" class="btn-secondary" type="button">❚❚ 일시정지</button>
           <button id="btnStopRec" class="btn-primary" type="button">■ 녹음 끝내기</button>
         </div>
+        <p id="earlyStatus" class="help-text early-status" aria-live="polite"></p>
         <div id="liveBox" class="live-box">
           <div class="live-head">
             <span>Chrome 받아적기 (보조)</span>
@@ -115,6 +116,25 @@
 
         <div id="currentRecordingBox" class="kept-audio-list"></div>
       </div>
+
+      <!-- 멈췄을 때(받아적기·초안 실패) 어느 구간에서 얼마나 걸렸는지 -->
+      <details id="processTimingCard" class="card sub-card timing-card hidden">
+        <summary class="card-title">처리에 걸린 시간 <span id="processTimingHeadline" class="help-text"></span></summary>
+        <div class="timing-actions"><button id="btnCopyTimingProcess" class="btn-secondary btn-sm" type="button">요약 복사</button></div>
+        <div id="processTimingBody"></div>
+      </details>
+
+      <!-- 받아적은 대본: 초안·분석을 기다리지 않고 조각을 받아적을 때마다 채운다 -->
+      <section id="processTranscriptCard" class="card sub-card hidden">
+        <div class="card-header">
+          <h2 class="card-title">대본 <span id="processTranscriptMeta" class="help-text"></span></h2>
+          <div class="transcript-actions">
+            <button id="btnCopyTranscriptLive" class="btn-secondary btn-sm" type="button">대본 복사</button>
+            <button id="btnDownloadTranscriptLive" class="btn-secondary btn-sm" type="button">.txt 내려받기</button>
+          </div>
+        </div>
+        <div id="processTranscriptBox" class="transcript-box"></div>
+      </section>
     </main>
 
     <!-- 4. 결과: 초안 / 대화 돌아보기 (탭 전환에는 모델 호출이 없다) -->
@@ -123,6 +143,7 @@
         <div class="tabs" role="tablist" aria-label="결과 보기">
           <button id="tabDrafts" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="panelDrafts">초안</button>
           <button id="tabReflection" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panelReflection">대화 돌아보기</button>
+          <button id="tabTranscript" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panelTranscript">대본</button>
         </div>
         <button id="btnNewSession" class="btn-ghost btn-sm" type="button">새 대화 시작</button>
       </div>
@@ -184,11 +205,27 @@
 
       <section id="panelReflection" class="hidden" role="tabpanel" aria-labelledby="tabReflection">
         <div id="reflectionBody" class="card reflection-body"></div>
-        <details id="transcriptDetails" class="card sub-card">
-          <summary class="card-title">대본 보기 <span class="help-text">읽기 전용</span></summary>
-          <div id="transcriptBox"></div>
-        </details>
       </section>
+
+      <section id="panelTranscript" class="hidden" role="tabpanel" aria-labelledby="tabTranscript">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">대본 <span class="help-text">[시작–끝]은 녹음을 시작한 때부터 잰 시각</span></h2>
+            <div class="transcript-actions">
+              <button id="btnCopyTranscript" class="btn-secondary btn-sm" type="button">대본 복사</button>
+              <button id="btnDownloadTranscript" class="btn-secondary btn-sm" type="button">.txt 내려받기</button>
+            </div>
+          </div>
+          <div id="transcriptBox" class="transcript-box"></div>
+        </div>
+      </section>
+
+      <!-- 녹음을 끝낸 뒤(또는 정리를 시작한 뒤) 초안이 나오기까지 어느 구간에서 얼마나, 왜 걸렸는지 -->
+      <details id="timingCard" class="card sub-card timing-card">
+        <summary class="card-title">처리에 걸린 시간 <span id="timingHeadline" class="help-text"></span></summary>
+        <div class="timing-actions"><button id="btnCopyTiming" class="btn-secondary btn-sm" type="button">요약 복사</button></div>
+        <div id="timingBody"></div>
+      </details>
     </main>
 
     <footer class="app-footer">

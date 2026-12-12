@@ -4,9 +4,11 @@ import {
   GEMINI_ANALYSIS_MODELS,
   GEMINI_INLINE_LIMIT_BYTES,
   GEMINI_MIN_CALL_GAP_MS,
+  GEMINI_THINKING_LEVELS,
   GEMINI_TRANSCRIBE_MODELS
 } from "./constants.js";
 import { classifyLimitError } from "./model-limits.js";
+import { usageOfGenerate } from "./timing.js";
 import { blobToBase64 } from "./audio.js";
 import {
   formatBytes,
@@ -19,7 +21,7 @@ import {
 export const GEMINI_API_ROOT = "https://generativelanguage.googleapis.com/v1beta";
 
 /** { system, user } 프롬프트와(있으면) 음성 한 개로 generateContent 요청 본문을 만든다. */
-export function buildGeminiRequest({ prompt, audio = null, json = true, temperature = 0.3, maxOutputTokens = 0 }) {
+export function buildGeminiRequest({ prompt, audio = null, json = true, temperature = 0.3, maxOutputTokens = 0, thinkingLevel = "" }) {
   const isSplit = prompt && typeof prompt === "object";
   const systemText = isSplit ? String(prompt.system || "").trim() : "";
   const userText = isSplit ? String(prompt.user || "").trim() : String(prompt || "");
@@ -36,6 +38,7 @@ export function buildGeminiRequest({ prompt, audio = null, json = true, temperat
     }
   };
   if (maxOutputTokens > 0) body.generationConfig.maxOutputTokens = maxOutputTokens;
+  if (thinkingLevel) body.generationConfig.thinkingConfig = { thinkingLevel };
   if (systemText) body.systemInstruction = { parts: [{ text: systemText }] };
   return body;
 }
@@ -193,13 +196,39 @@ export async function geminiGenerate({ apiKey, model, body, signal, fetchImpl = 
     signal
   });
   if (!res.ok) throw await readError(res);
-  return extractGeminiText(await res.json());
+  const json = await res.json();
+  return { ...extractGeminiText(json), usage: usageOfGenerate(json) };
+}
+
+/** 응답이 올 때까지 걸린 시간을 onTiming으로 알린다(실패해도 알리고 다시 던진다, 취소는 알리지 않음). */
+async function timedServerCall(onTiming, model, call, now = () => Date.now()) {
+  const t0 = now();
+  try {
+    const res = await call();
+    onTiming?.({ kind: "server", model, ms: now() - t0, ok: true, tokens: res?.usage || null });
+    return res;
+  } catch (err) {
+    if (err?.name !== "AbortError") onTiming?.({ kind: "server", model, ms: now() - t0, ok: false, status: err?.status ?? "error" });
+    throw err;
+  }
 }
 
 // 붐빔(5xx)과 분당 한도(429)는 대개 잠깐 뒤 풀리므로 같은 모델로 이 간격을 두고 다시 보낸다.
-export const GEMINI_RETRY_DELAYS_MS = [3000, 10000, 30000];
+// 다음 모델이 남아 있으면 첫 간격만큼 한 번만 다시 보내고 넘어간다(붐비는 모델에 오래 매달리지 않게).
+// 마지막 모델만 간격을 모두 써서 끈질기게 다시 보낸다.
+export const GEMINI_RETRY_DELAYS_MS = [5000, 10000, 30000];
+const FAST_RETRY_COUNT = 1;
 // 분당 한도는 1분 안에 풀리므로 서버가 그만큼 기다리라고 해도 기다린다. 이보다 길면 다음 모델로 넘어간다.
 const MAX_RETRY_WAIT_MS = 65000;
+// 다음 모델이 남아 있을 때 서버가 이보다 오래 기다리라고 하면 기다리지 않고 넘어간다.
+const FAST_MAX_WAIT_MS = 15000;
+// generateContent가 생각 수준 설정을 거부한(400) 모델. 이 탭에서는 그 모델에 설정을 빼고 보낸다.
+const thinkingRejected = new Set();
+
+/** 생각 수준 설정을 거부한 오류인지(필드 이름이나 값을 모를 때 400) */
+function isThinkingConfigRejection(err) {
+  return err.status === 400 && /thinking/i.test(String(err.serverMessage || err.message || ""));
+}
 const RETRYABLE_STATUSES = [429, 500, 502, 503, 504];
 
 /**
@@ -223,9 +252,15 @@ export function createCallPacer({ minGapMs = GEMINI_MIN_CALL_GAP_MS, now = () =>
 
 const defaultPacer = createCallPacer();
 
+/** 테스트용: 생각 수준을 거부한 모델 기억을 지운다. */
+export function resetThinkingRejections() {
+  thinkingRejected.clear();
+}
+
 /**
  * 후보 모델을 차례로 시도한다.
- * - 붐비거나 분당 한도(429·5xx)면 같은 모델로 기다렸다 다시 보낸다.
+ * - 붐비거나 분당 한도(429·5xx)면 같은 모델로 기다렸다 다시 보낸다. 다음 모델이 있으면 한 번만, 마지막 모델은 끝까지.
+ * - 생각 수준(thinkingLevels)을 정해 둔 모델은 그 수준으로 보내고, 거부(400)하면 설정을 빼고 다시 보낸다.
  * - 하루 한도(429 PerDay)나 없는 모델(404)이면 skipMemory에 기억하고 바로 다음 모델로 넘어간다.
  * - 키·요청 자체의 문제는 바로 알린다.
  * 돌려주는 값: { modelId, text, finishReason }
@@ -243,11 +278,15 @@ export async function callGeminiWithFallback({
   skipMemory = null,
   pacer = defaultPacer,
   retryDelaysMs = GEMINI_RETRY_DELAYS_MS,
+  thinkingLevels = GEMINI_THINKING_LEVELS,
+  // 시간 기록: { kind: server | retryWait | pacerWait, model, ms, ok, status, tokens }
+  onTiming = null,
   sleepImpl = sleep,
   fetchImpl = fetch
 }) {
   if (!apiKey) throw new Error("Gemini 키를 먼저 넣어 주세요.");
-  const body = buildGeminiRequest({ prompt, audio, json, maxOutputTokens });
+  const bodyFor = (model) =>
+    buildGeminiRequest({ prompt, audio, json, maxOutputTokens, thinkingLevel: thinkingRejected.has(model) ? "" : thinkingLevels?.[model] || "" });
   const errors = [];
   const usable = skipMemory ? skipMemory.filter(models) : [...models];
   for (const skipped of models.filter((m) => !usable.includes(m))) {
@@ -256,20 +295,34 @@ export async function callGeminiWithFallback({
   }
   for (const [i, model] of usable.entries()) {
     const isLast = i === usable.length - 1;
+    // 다음 모델이 남아 있으면 짧게 한 번만 다시 보낸다.
+    const delays = isLast ? retryDelaysMs : retryDelaysMs.slice(0, FAST_RETRY_COUNT);
+    const maxWait = isLast ? MAX_RETRY_WAIT_MS : FAST_MAX_WAIT_MS;
     for (let attempt = 0; ; attempt++) {
+      const body = bodyFor(model);
       try {
         await pacer?.wait(model, {
           signal,
           sleepImpl,
-          onWait: (ms) => onLog?.(`${model}: 분당 한도를 넘지 않게 ${Math.ceil(ms / 1000)}초 기다립니다.`, "info")
+          onWait: (ms) => {
+            onLog?.(`${model}: 분당 한도를 넘지 않게 ${Math.ceil(ms / 1000)}초 기다립니다.`, "info");
+            onTiming?.({ kind: "pacerWait", model, ms });
+          }
         });
-        const { text, finishReason } = await geminiGenerate({ apiKey, model, body, signal, fetchImpl });
+        const { text, finishReason } = await timedServerCall(onTiming, model, () => geminiGenerate({ apiKey, model, body, signal, fetchImpl }));
         if (finishReason === "MAX_TOKENS") onLog?.(`${model}: 응답이 길이 한도에서 잘렸습니다.`, "warn");
         onModelUsed?.(model);
         return { modelId: model, text, finishReason };
       } catch (rawErr) {
         const err = friendlyGeminiError(rawErr);
         if (err.name === "AbortError" || err !== rawErr) throw err;
+        // 생각 수준 설정을 받지 않으면 설정을 빼고 같은 모델로 바로 다시 보낸다(재시도 횟수에 넣지 않음).
+        if (body.generationConfig.thinkingConfig && isThinkingConfigRejection(err)) {
+          thinkingRejected.add(model);
+          onLog?.(`${model}: 생각 수준 설정을 받지 않아 설정 없이 다시 보냅니다 (${describeHttpError(err)})`, "warn");
+          attempt--;
+          continue;
+        }
         const limit = skipMemory ? skipMemory.remember(model, err) : classifyLimitError(err);
         if (limit) {
           errors.push(`${model}: ${describeHttpError(err)}`);
@@ -277,14 +330,15 @@ export async function callGeminiWithFallback({
           onLog?.(`${model}: ${why}${isLast ? "" : " → 다음 모델로"}`, "warn");
           break;
         }
-        if (RETRYABLE_STATUSES.includes(err.status) && attempt < retryDelaysMs.length) {
-          const wait = Math.max(retryDelaysMs[attempt], err.retryAfterMs ?? 0);
-          if (wait <= MAX_RETRY_WAIT_MS) {
+        if (RETRYABLE_STATUSES.includes(err.status) && attempt < delays.length) {
+          const wait = Math.max(delays[attempt], err.retryAfterMs ?? 0);
+          if (wait <= maxWait) {
             onLog?.(
-              `${model} 실패(${describeHttpError(err)}) → ${Math.round(wait / 1000)}초 뒤 같은 모델로 다시 시도 (${attempt + 1}/${retryDelaysMs.length})`,
+              `${model} 실패(${describeHttpError(err)}) → ${Math.round(wait / 1000)}초 뒤 같은 모델로 다시 시도 (${attempt + 1}/${delays.length})`,
               "warn"
             );
             await sleepImpl(wait, signal);
+            onTiming?.({ kind: "retryWait", model, ms: wait });
             continue;
           }
         }
@@ -387,11 +441,13 @@ export async function deleteGeminiFile({ apiKey, name, fetchImpl = fetch }) {
  * 받아적기에 보낼 녹음을 준비한다. Files API로 올리고, 올리지 못하면 한 요청에 담는 방식(인라인)으로 돌아간다.
  * 돌려주는 값: { audio, cleanup } — cleanup()은 올린 파일을 지운다(인라인이면 할 일 없음).
  */
-export async function prepareGeminiAudio({ apiKey, blob, signal, onLog, sleepImpl = sleep, fetchImpl = fetch }) {
+export async function prepareGeminiAudio({ apiKey, blob, signal, onLog, onTiming = null, sleepImpl = sleep, fetchImpl = fetch }) {
   if (!blob || blob.size < 1024) throw new Error("보낼 녹음이 비어 있습니다.");
   const mimeType = normalizeAudioMimeType(blob.type);
+  const t0 = Date.now();
   try {
     const file = await uploadGeminiFile({ apiKey, blob, mimeType, signal, sleepImpl, fetchImpl });
+    onTiming?.({ kind: "upload", ms: Date.now() - t0, ok: true });
     onLog?.(`녹음(${formatBytes(blob.size)})을 Gemini Files API에 올렸습니다.`, "info");
     return {
       audio: { mimeType: file.mimeType, fileUri: file.uri },
@@ -405,6 +461,7 @@ export async function prepareGeminiAudio({ apiKey, blob, signal, onLog, sleepImp
     };
   } catch (err) {
     if (err.name === "AbortError" || /Gemini 키가 올바르지 않습니다/.test(err.message)) throw err;
+    onTiming?.({ kind: "upload", ms: Date.now() - t0, ok: false });
     onLog?.(`Files API 업로드 실패 → 녹음을 요청에 직접 담아 보냅니다: ${err.message}`, "warn");
     return { audio: await prepareInlineAudio(blob), cleanup: async () => {} };
   }

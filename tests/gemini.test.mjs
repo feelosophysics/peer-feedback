@@ -12,7 +12,8 @@ import {
   geminiModelCandidates,
   pickGeminiModels,
   prepareGeminiAudio,
-  prepareInlineAudio
+  prepareInlineAudio,
+  resetThinkingRejections
 } from "../src/provider-gemini.js";
 import { createModelSkipMemory } from "../src/model-limits.js";
 import { canTranscribeAudio, cleanTranscriptText, providerOf } from "../src/llm.js";
@@ -143,20 +144,20 @@ test("callGeminiWithFallback moves on after 404 or an exhausted retry, and stops
   await assert.rejects(callGeminiWithFallback({ apiKey: "", models: ["m1"], prompt: "p", fetchImpl: allBusy }), /키를 먼저/);
 });
 
-test("callGeminiWithFallback waits and retries the same model when busy, honoring server hints", async () => {
-  // 503 두 번 뒤 성공: 같은 모델로 3초·10초 기다렸다 다시 보낸다.
+test("callGeminiWithFallback retries a busy model once while others remain, and the last model to the end", async () => {
+  // 503 한 번 뒤 성공: 같은 모델로 5초 기다렸다 다시 보낸다.
   let n = 0;
   const slept = [];
-  const flaky = async () => (++n <= 2 ? jsonResponse(503, { error: { message: "The model is overloaded." } }) : textReply("ok"));
+  const flaky = async () => (++n <= 1 ? jsonResponse(503, { error: { message: "The model is overloaded." } }) : textReply("ok"));
   const res = await callGeminiWithFallback({
     apiKey: "k", models: ["m1", "m2"], prompt: "p", json: false, pacer: null,
     sleepImpl: async (ms) => slept.push(ms),
     fetchImpl: flaky
   });
   assert.equal(res.modelId, "m1");
-  assert.deepEqual(slept, [3000, 10000]);
+  assert.deepEqual(slept, [5000]);
 
-  // 모든 모델이 같은 횟수(3번)까지 다시 보낸다.
+  // 다음 모델이 있으면 한 번만, 마지막 모델은 세 번까지 다시 보낸다.
   slept.length = 0;
   const tried = [];
   const allBusy = async (url) => {
@@ -167,18 +168,23 @@ test("callGeminiWithFallback waits and retries the same model when busy, honorin
     callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2"], prompt: "p", pacer: null, sleepImpl: async (ms) => slept.push(ms), fetchImpl: allBusy }),
     /모두 실패/
   );
-  assert.deepEqual(tried, ["m1", "m1", "m1", "m1", "m2", "m2", "m2", "m2"]);
-  assert.deepEqual(slept, [3000, 10000, 30000, 3000, 10000, 30000]);
+  assert.deepEqual(tried, ["m1", "m1", "m2", "m2", "m2", "m2"]);
+  assert.deepEqual(slept, [5000, 5000, 10000, 30000]);
 
-  // 분당 한도 429가 60초 기다리라고 하면 같은 모델로 그만큼 기다린다.
+  // 분당 한도 429가 60초 기다리라고 하면: 다음 모델이 있으면 기다리지 않고 넘어가고, 마지막 모델이면 그만큼 기다린다.
+  const perMinuteThenOk = () => {
+    let k = 0;
+    return async () =>
+      ++k === 1
+        ? jsonResponse(429, { error: { message: "quota", details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "60s" }] } })
+        : textReply("ok");
+  };
   slept.length = 0;
-  let k = 0;
-  const perMinute = async () =>
-    ++k === 1
-      ? jsonResponse(429, { error: { message: "quota", details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "60s" }] } })
-      : textReply("ok");
-  const q = await callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2"], prompt: "p", json: false, pacer: null, sleepImpl: async (ms) => slept.push(ms), fetchImpl: perMinute });
-  assert.equal(q.modelId, "m1");
+  const q = await callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2"], prompt: "p", json: false, pacer: null, sleepImpl: async (ms) => slept.push(ms), fetchImpl: perMinuteThenOk() });
+  assert.equal(q.modelId, "m2");
+  assert.deepEqual(slept, []);
+  const last = await callGeminiWithFallback({ apiKey: "k", models: ["m1"], prompt: "p", json: false, pacer: null, sleepImpl: async (ms) => slept.push(ms), fetchImpl: perMinuteThenOk() });
+  assert.equal(last.modelId, "m1");
   assert.deepEqual(slept, [60000]);
 
   // 기다리는 중 취소하면 바로 멈춘다.
@@ -188,6 +194,38 @@ test("callGeminiWithFallback waits and retries the same model when busy, honorin
     callGeminiWithFallback({ apiKey: "k", models: ["m1"], prompt: "p", pacer: null, signal: ctrl.signal, fetchImpl: async () => jsonResponse(503, {}) }),
     (err) => err.name === "AbortError"
   );
+});
+
+test("callGeminiWithFallback sends the set thinking level, and drops it for a model that rejects it", async () => {
+  resetThinkingRejections();
+  const bodies = [];
+  const rejecting = async (url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push({ model: url.match(/models\/([^:]+):/)[1], thinking: body.generationConfig.thinkingConfig || null });
+    if (body.generationConfig.thinkingConfig) {
+      return jsonResponse(400, { error: { message: "Unknown name \"thinkingLevel\" at 'generation_config.thinking_config'" } });
+    }
+    return textReply("ok");
+  };
+  const levels = { m1: "medium" };
+  const res = await callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2"], prompt: "p", pacer: null, thinkingLevels: levels, fetchImpl: rejecting });
+  assert.equal(res.modelId, "m1");
+  assert.deepEqual(bodies, [
+    { model: "m1", thinking: { thinkingLevel: "medium" } },
+    { model: "m1", thinking: null }
+  ]);
+  // 한 번 거부한 모델에는 이 탭에서 다시 보내지 않는다.
+  bodies.length = 0;
+  await callGeminiWithFallback({ apiKey: "k", models: ["m1"], prompt: "p", pacer: null, thinkingLevels: levels, fetchImpl: rejecting });
+  assert.deepEqual(bodies, [{ model: "m1", thinking: null }]);
+  // 정하지 않은 모델에는 설정을 넣지 않고, 생각과 관계없는 400은 그대로 알린다.
+  resetThinkingRejections();
+  assert.equal(buildGeminiRequest({ prompt: "p" }).generationConfig.thinkingConfig, undefined);
+  await assert.rejects(
+    callGeminiWithFallback({ apiKey: "k", models: ["m1", "m2"], prompt: "p", pacer: null, thinkingLevels: levels, fetchImpl: async () => jsonResponse(400, { error: { message: "Invalid JSON payload" } }) }),
+    /HTTP 400/
+  );
+  resetThinkingRejections();
 });
 
 test("a per-day 429 skips that model until Pacific midnight, and the next call does not try it", async () => {

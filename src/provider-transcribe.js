@@ -11,6 +11,7 @@ import {
 import { classifyLimitError } from "./model-limits.js";
 import { createCallPacer, deleteGeminiFile, uploadGeminiFile } from "./provider-gemini.js";
 import { formatLabeledLine } from "./transcript.js";
+import { usageOfInteraction } from "./timing.js";
 import { formatBytes, isNetworkOrCorsError, normalizeAudioMimeType } from "./utils.js";
 
 export const INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
@@ -267,13 +268,18 @@ export async function transcribeWithDedicatedModel({
   retryDelaysMs = TRANSCRIBE_RETRY_DELAYS_MS,
   sleepImpl = sleep,
   fetchImpl = fetch,
-  now = () => Date.now()
+  now = () => Date.now(),
+  // false면 쉬는 시간을 읽지도 걸지도 않는다(녹음 중 미리 받아적기의 실패가 녹음 뒤 받아적기를 막지 않게).
+  useCooldown = true,
+  // 시간 기록: { kind: server | retryWait | pacerWait | upload, model, ms, ok, status, tokens }
+  onTiming = null
 }) {
+  const M = TRANSCRIBE_MODEL;
   if (skipMemory?.isSkipped(TRANSCRIBE_MODEL)) {
     onLog?.(`${TRANSCRIBE_MODEL}: 오늘 무료 한도를 다 써서 일반 모델로 받아적습니다.`, "info");
     return null;
   }
-  if (now() < cooldownUntil) {
+  if (useCooldown && now() < cooldownUntil) {
     onLog?.(`${TRANSCRIBE_MODEL}: 조금 전 계속 실패해서 잠시 일반 모델로 받아적습니다.`, "info");
     return null;
   }
@@ -285,7 +291,9 @@ export async function transcribeWithDedicatedModel({
     if (!audio) {
       // 불러온 파일 조각(WAV)은 커서 Files API에 올려 주소로 보낸다.
       const mimeType = transcribeMimeOf(blob.type);
+      const t0 = now();
       const file = await uploadGeminiFile({ apiKey, blob, mimeType, signal, fetchImpl });
+      onTiming?.({ kind: "upload", model: M, ms: now() - t0, ok: true });
       onLog?.(`녹음(${formatBytes(blob.size)})을 Gemini Files API에 올렸습니다.`, "info");
       audio = { mimeType, fileUri: file.uri };
       cleanup = async () => {
@@ -306,8 +314,17 @@ export async function transcribeWithDedicatedModel({
   try {
     for (let attempt = 0; ; attempt++) {
       try {
-        await pacer?.wait(TRANSCRIBE_MODEL, { signal, sleepImpl });
-        const json = await postTranscribe({ apiKey, body, signal, sleepImpl, fetchImpl });
+        await pacer?.wait(TRANSCRIBE_MODEL, { signal, sleepImpl, onWait: (ms) => onTiming?.({ kind: "pacerWait", model: M, ms }) });
+        // 처리 중이면 끝날 때까지 확인하는 시간도 서버 응답에 넣는다.
+        const t0 = now();
+        let json;
+        try {
+          json = await postTranscribe({ apiKey, body, signal, sleepImpl, fetchImpl });
+        } catch (err) {
+          if (err.name !== "AbortError") onTiming?.({ kind: "server", model: M, ms: now() - t0, ok: false, status: err.status ?? "error" });
+          throw err;
+        }
+        onTiming?.({ kind: "server", model: M, ms: now() - t0, ok: true, tokens: usageOfInteraction(json) });
         const raw = extractTranscribeWords(json);
         if (raw.length === 0) {
           onLog?.(`${TRANSCRIBE_MODEL}: 받아적은 말이 없어 일반 모델로 다시 받아적습니다.`, "warn");
@@ -339,10 +356,11 @@ export async function transcribeWithDedicatedModel({
           const wait = retryDelaysMs[attempt];
           onLog?.(`${TRANSCRIBE_MODEL} 실패(${why}) → ${Math.round(wait / 1000)}초 뒤 다시 시도 (${attempt + 1}/${retryDelaysMs.length})`, "warn");
           await sleepImpl(wait, signal);
+          onTiming?.({ kind: "retryWait", model: M, ms: wait });
           continue;
         }
-        if (RETRYABLE_STATUSES.includes(err.status) || isNetworkOrCorsError(err)) cooldownUntil = now() + TRANSCRIBE_COOLDOWN_MS;
-        onLog?.(`${TRANSCRIBE_MODEL} 실패(${why}) → 일반 모델로 받아적습니다.`, "warn");
+        if (useCooldown && (RETRYABLE_STATUSES.includes(err.status) || isNetworkOrCorsError(err))) cooldownUntil = now() + TRANSCRIBE_COOLDOWN_MS;
+        onLog?.(`${TRANSCRIBE_MODEL} 실패(${why}) → ${useCooldown ? "일반 모델로 받아적습니다" : "녹음을 끝낸 뒤 다시 받아적습니다"}.`, "warn");
         return null;
       }
     }

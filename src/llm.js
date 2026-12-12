@@ -27,7 +27,7 @@ export function canTranscribeAudio(config) {
 }
 
 /** 프롬프트로 JSON 글을 받는다. 돌려주는 값: { modelId, text, finishReason } */
-export async function generateJson({ config, prompt, signal, onLog, onModelUsed }) {
+export async function generateJson({ config, prompt, signal, onLog, onModelUsed, onTiming = null }) {
   const provider = providerOf(config);
   if (provider === "gemini") {
     return await callGeminiWithFallback({
@@ -38,6 +38,7 @@ export async function generateJson({ config, prompt, signal, onLog, onModelUsed 
       signal,
       onLog,
       onModelUsed,
+      onTiming,
       skipMemory: modelSkipMemory()
     });
   }
@@ -65,15 +66,36 @@ export async function generateJson({ config, prompt, signal, onLog, onModelUsed 
  * 돌려주는 값: { modelId, text, entries? } — 전용 모델이면 entries(단어 시각 포함)를 바로 준다.
  * previousLines: 앞 조각 대본의 마지막 줄들(일반 모델이 화자 라벨을 이어 쓰게 함). 첫 조각이면 빈 배열.
  */
-export async function transcribeSegment({ config, blob, mission = null, previousLines = [], overlapSec = 0, signal, onLog, onModelUsed }) {
+export async function transcribeSegment({ config, blob, mission = null, previousLines = [], overlapSec = 0, signal, onLog, onModelUsed, onTiming = null }) {
   if (!canTranscribeAudio(config)) throw new Error("녹음 받아적기는 Gemini 키로만 할 수 있습니다.");
-  const dedicated = await transcribeWithDedicatedModel({ apiKey: config.apiKey, blob, mission, signal, onLog, onModelUsed, skipMemory: modelSkipMemory() });
+  const dedicated = await transcribeWithDedicatedModel({ apiKey: config.apiKey, blob, mission, signal, onLog, onModelUsed, onTiming, skipMemory: modelSkipMemory() });
   if (dedicated) return dedicated;
-  return await transcribeWithPrompt({ config, blob, mission, previousLines, overlapSec, signal, onLog, onModelUsed });
+  return await transcribeWithPrompt({ config, blob, mission, previousLines, overlapSec, signal, onLog, onModelUsed, onTiming });
 }
 
-async function transcribeWithPrompt({ config, blob, mission, previousLines, overlapSec, signal, onLog, onModelUsed }) {
-  const { audio, cleanup } = await prepareGeminiAudio({ apiKey: config.apiKey, blob, signal, onLog });
+/**
+ * 녹음하는 동안 끝난 조각을 미리 받아적는다. 받아적기 전용 모델만 쓰고(일반 모델의 하루 한도를 아낌),
+ * 실패해도 쉬는 시간을 걸지 않는다. 실패하면 던져서 그 조각을 녹음 뒤 원래 경로로 다시 받아적게 한다.
+ */
+export async function transcribeSegmentEarly({ config, blob, mission = null, signal, onLog, onModelUsed, onTiming = null }) {
+  if (!canTranscribeAudio(config)) throw new Error("녹음 받아적기는 Gemini 키로만 할 수 있습니다.");
+  const res = await transcribeWithDedicatedModel({
+    apiKey: config.apiKey,
+    blob,
+    mission,
+    signal,
+    onLog,
+    onModelUsed,
+    skipMemory: modelSkipMemory(),
+    useCooldown: false,
+    onTiming
+  });
+  if (!res) throw new Error("받아적기 전용 모델이 받아적지 못해 녹음을 끝낸 뒤 다시 받아적어요.");
+  return res;
+}
+
+async function transcribeWithPrompt({ config, blob, mission, previousLines, overlapSec, signal, onLog, onModelUsed, onTiming }) {
+  const { audio, cleanup } = await prepareGeminiAudio({ apiKey: config.apiKey, blob, signal, onLog, onTiming });
   try {
     const { text, modelId } = await callGeminiWithFallback({
       apiKey: config.apiKey,
@@ -85,6 +107,7 @@ async function transcribeWithPrompt({ config, blob, mission, previousLines, over
       signal,
       onLog,
       onModelUsed,
+      onTiming,
       skipMemory: modelSkipMemory()
     });
     return { modelId, text: cleanTranscriptText(text) };

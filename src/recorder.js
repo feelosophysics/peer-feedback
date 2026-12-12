@@ -2,6 +2,7 @@
 // - 녹음을 약 13분 30초마다 새 파일(조각)로 나눠 저장하고(보관함). 다음 조각은 30초 일찍 시작해 경계를 두 파일이 함께 담는다.
 // - 원하면 Chrome 받아적기(Web Speech)를 함께 돌리고,
 // - 일시정지를 뺀 경과 시간·화면 꺼짐 방지·파형을 맡는다.
+// - 녹음 중에 조각 하나가 닫히면 그 조각 파일을 onSegmentComplete로 넘겨 미리 받아적을 수 있게 한다.
 import { CHUNK_TIMESLICE_MS, SEGMENT_OVERLAP_SECONDS, SEGMENT_SECONDS } from "./constants.js";
 import { createMediaRecorderForStream, getSupportedMimeType } from "./audio.js";
 import { createSpeechController } from "./speech.js";
@@ -17,12 +18,13 @@ export function createRecorder({
   onTick,
   onLog,
   waveformCanvas,
+  onSegmentComplete,
   segmentSec = SEGMENT_SECONDS,
   overlapSec = SEGMENT_OVERLAP_SECONDS
 }) {
   let status = "idle"; // idle | recording | paused
   let stream = null;
-  let session = null; // { recId, startedAt, mime, seq, saveChain, segments: [{ index, startSec, recorder }] }
+  let session = null; // { recId, startedAt, mime, seq, saveChain, segments: [{ index, startSec, recorder, parts }] }
   let elapsedSec = 0;
   // 경과 시간은 시계로 잰다. 탭이 가려지면 1초 타이머가 늦게 불려 횟수로 세면 실제보다 덜 센다.
   let baseSec = 0; // 마지막으로 멈춘 때까지 녹음한 시간
@@ -65,11 +67,13 @@ export function createRecorder({
       return;
     }
     const s = session;
-    const seg = { index, startSec: elapsedSec, recorder };
+    // parts: 이 조각의 저장 단위. 녹음 중에 조각이 닫히면 이어 붙여 미리 받아적기에 넘긴다.
+    const seg = { index, startSec: elapsedSec, recorder, parts: [] };
     s.mime ||= recorder.mimeType || "audio/webm";
     s.segments.push(seg);
     recorder.ondataavailable = (event) => {
       if (!event.data || event.data.size === 0) return;
+      seg.parts.push(event.data);
       const chunk = {
         recId: s.recId,
         seq: s.seq++,
@@ -105,9 +109,22 @@ export function createRecorder({
     if (elapsedSec >= (last.index + 1) * segmentSec - overlapSec) startSegment(last.index + 1);
     for (const seg of [...s.segments]) {
       if (seg.recorder.state !== "inactive" && elapsedSec >= (seg.index + 1) * segmentSec && seg !== s.segments[s.segments.length - 1]) {
-        stopRecorder(seg.recorder);
+        closeSegmentEarly(s, seg);
       }
     }
+  }
+
+  // 녹음 중에 제 길이를 채운 조각을 닫는다. 마지막 저장 단위까지 저장된 뒤, 아직 같은 녹음 중이면 조각 파일을 넘긴다.
+  // (녹음을 끝내며 닫히는 조각은 넘기지 않는다: 녹음 뒤 받아적기가 보관함에서 읽는다.)
+  function closeSegmentEarly(s, seg) {
+    stopRecorder(seg.recorder)
+      .then(() => s.saveChain)
+      .then(() => {
+        const blob = new Blob(seg.parts, { type: seg.recorder.mimeType || s.mime });
+        seg.parts = [];
+        if (session === s && blob.size > 0) onSegmentComplete?.({ recId: s.recId, index: seg.index, startSec: seg.startSec, blob });
+      })
+      .catch((err) => onLog?.(`조각 ${seg.index + 1}을 미리 넘기지 못했습니다(녹음 뒤 받아적음): ${err.message}`, "warn"));
   }
 
   /** 마이크를 열고 녹음을 시작한다. startSeconds: 이어 녹음할 때 경과 시간을 이어 센다. */
@@ -213,6 +230,7 @@ export function createRecorder({
     status: () => status,
     isActive: () => status !== "idle",
     elapsed: () => elapsedSec,
-    activeRecId: () => session?.recId || null
+    activeRecId: () => session?.recId || null,
+    activeStartedAt: () => session?.startedAt || null
   };
 }

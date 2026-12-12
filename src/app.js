@@ -1,12 +1,21 @@
-// 화면 흐름: 처음(home) → 녹음 중(recording) → 정리 중(process) → 결과(result: 초안 / 대화 돌아보기 탭)
+// 화면 흐름: 처음(home) → 녹음 중(recording) → 정리 중(process) → 결과(result: 초안 / 대화 돌아보기 / 대본 탭)
 // - 녹음은 약 14분짜리 조각 파일로 보관함(recordings.js)에 남고, 조각마다 받아적기 전용 모델(gemini-transcribe-1)이 화자를 구분해 받아적는다.
+// - 녹음하는 동안 닫힌 조각은 바로 받아적어 두고(미리 받아적기), 녹음을 끝내면 남은 조각만 받아적는다.
+// - 받아적은 대본은 초안·분석을 기다리지 않고 처리 화면에 바로 보인다.
 // - 조각 대본을 하나로 이은 뒤 한 번의 호출로 초안 두 개(화자 기준)와 두 사람의 말하기 관찰을 받는다.
 // - 탭 전환·역할 바꾸기·'나는' 고르기는 모델을 부르지 않고 브라우저에서 다시 그린다.
 import { GEMINI_DEFAULT_BASE_URL, SEGMENT_SECONDS, STORE_HABIT_RECORDS, TRANSCRIBE_CONCURRENCY } from "./constants.js";
 import { estimateCallCount, planSegments, swapSectionLabels } from "./chunking.js";
 import { buildAnalysis, buildObservationRecord, recordsToMarkdown, swapRoles } from "./habits.js";
 import { buildTimelineFromMarks } from "./metrics.js";
-import { analyzeConversation, assembleTranscript, numberedTranscriptOf, transcribeSegments } from "./pipeline.js";
+import {
+  analyzeConversation,
+  assembleTranscript,
+  numberedTranscriptOf,
+  reconcileSegmentResults,
+  transcribeSegments,
+  transcriptToText
+} from "./pipeline.js";
 import { buildRefinePrompt, buildWebLlmPrompt } from "./prompts.js";
 import { formatBytes, formatDuration, generateId, isGeminiBaseUrl, normalizeDrafts, normalizeGatewayBaseUrl, parseModelJson } from "./utils.js";
 import {
@@ -32,8 +41,10 @@ import {
 import { MISSIONS, findMission } from "./missions.js";
 import { checkLocalProxyHealth, fetchAvailableModels, isHostedHttpsOrigin, resetGatewayFeatureCache } from "./provider-openai.js";
 import { listGeminiModels } from "./provider-gemini.js";
-import { canTranscribeAudio, generateJson, modelSkipMemory, providerOf, runDiagnostics, transcribeSegment } from "./llm.js";
+import { canTranscribeAudio, generateJson, modelSkipMemory, providerOf, runDiagnostics, transcribeSegment, transcribeSegmentEarly } from "./llm.js";
 import { readAudioDuration, splitAudioFile } from "./audio.js";
+import { addTimingNote, createTiming, markPhase, summarizeTiming, timingToText } from "./timing.js";
+import { renderTimingCard } from "./timing-view.js";
 import { createRecordingStore } from "./recordings.js";
 import { createRecorder } from "./recorder.js";
 import { createQrKeySession } from "./qr-key.js";
@@ -64,7 +75,7 @@ const IMPORT_MEMORY_WARN_SEC = 90 * 60;
 
 const state = {
   screen: "home",
-  tab: "drafts", // 결과 화면 탭: drafts | reflection
+  tab: "drafts", // 결과 화면 탭: drafts | reflection | transcript
   db: null,
   provider: "gemini", // gemini | gateway (연결 설정에서 고른 쪽)
   directMode: isHostedHttpsOrigin(), // GitHub Pages 등 프록시 없는 HTTPS 페이지: 공급자 API를 직접 부른다
@@ -74,8 +85,13 @@ const state = {
   connectionCheck: "", // "" 모름 | fail 키가 틀렸다고 확인됨
   speechLines: [], // 녹음 중 Chrome 받아적기가 확정한 줄(화자 표시 없음)
   // 이번 대화의 정리 작업. 새로고침해도 이어 가도록 localStorage에 남긴다.
-  // { id, recId, startedAt, durationSec, missionId, speechText, segments: [조각 결과], result }
+  // { id, recId, startedAt, durationSec, missionId, speechText, segments: [조각 결과], result, recording, interrupted }
+  // recording: 녹음 중에 만든 작업(녹음을 끝내면 false). interrupted: 녹음 중 탭이 닫혀 녹음이 중간에 끊김.
   job: null,
+  // 녹음 중 미리 받아적기: { jobId, controller, accepting, results: Map(조각 index → Promise) }
+  // accepting이 false가 되면(녹음 끝·파기) 늦게 온 결과를 작업에 쓰지 않고, 녹음 뒤 받아적기가 results를 기다려 넘겨받는다.
+  early: null,
+  stoppedAt: null, // 녹음을 끝낸 시각(performance.now). 결과까지 걸린 시간을 남기는 데 쓴다.
   transcript: null, // { entries, sections, unlabeled }
   view: null, // { analysis, roles } 결과 화면 계산 값
   busy: null, // { controller } 진행 중인 모델 호출
@@ -323,8 +339,15 @@ const recorder = createRecorder({
   onInterim: (interim) => {
     el.speechInterimLine.textContent = interim ? `인식 중: ${interim}` : "";
   },
-  onSpeechStatus: (mode, text) => setSpeechBadge(el, mode, text)
+  onSpeechStatus: (mode, text) => setSpeechBadge(el, mode, text),
+  onSegmentComplete: (seg) => transcribeEarly(seg)
 });
+
+/** 녹음 중에는 미션을 바꾸지 못하게 한다(조각마다 다른 용어로 받아적지 않게). */
+function setMissionLocked(locked) {
+  el.missionSelect.disabled = locked;
+  el.missionSelect.title = locked ? "녹음 중에는 미션을 바꿀 수 없어요" : el.missionSelect.dataset.title || el.missionSelect.title;
+}
 
 async function startRecording() {
   showError(el, "");
@@ -338,6 +361,13 @@ async function startRecording() {
     log(`마이크 시작 실패: ${err.message}`, "err");
     return;
   }
+  // 작업은 녹음을 시작할 때 만든다: 미션을 고정하고, 녹음 중 미리 받아적은 조각을 담는다.
+  startJob({ recId: recorder.activeRecId(), startedAt: recorder.activeStartedAt() || Date.now(), durationSec: 0, recording: true });
+  // 녹음 중 미리 받아적기도 기록하도록 지금 만들고, 기다림의 시작(origin)은 녹음을 끝낼 때 적는다.
+  state.job.timing = createTiming({ origin: null, originLabel: "녹음 끝" });
+  state.early = { jobId: state.job.id, controller: new AbortController(), accepting: true, results: new Map() };
+  setMissionLocked(true);
+  renderEarlyStatus();
   el.timerDisplay.textContent = formatDuration(0);
   el.btnPauseRec.textContent = "❚❚ 일시정지";
   updateStatusBadge(el, "recording", "녹음 중");
@@ -359,24 +389,130 @@ function togglePause() {
 
 async function stopRecording() {
   el.btnStopRec.disabled = true;
+  // 이제부터 미리 받아적은 결과는 녹음 뒤 받아적기가 넘겨받는다(같은 조각을 두 번 보내지 않게).
+  if (state.early) state.early.accepting = false;
   try {
     const rec = await recorder.stop();
+    // 작업에 미션을 고정해 두었으므로 녹음이 끝나면 바로 풀어 준다.
+    setMissionLocked(false);
     el.speechInterimLine.textContent = "";
     if (!rec) {
       showError(el, "녹음 파일을 만들지 못했습니다.");
       goTo("home");
       return;
     }
+    state.stoppedAt = performance.now();
     log(`녹음 끝 (${formatDuration(rec.durationSec)} · 조각 ${rec.segmentCount}개) · 보관함에 저장`, "ok");
-    startJob({ recId: rec.recId, startedAt: rec.startedAt, durationSec: rec.durationSec });
+    const job = state.job;
+    if (job && job.recId === rec.recId) {
+      Object.assign(job, { durationSec: rec.durationSec, speechText: state.speechLines.join("\n"), recording: false });
+      if (job.timing) job.timing.origin = Date.now();
+      persistJob();
+    } else {
+      startJob({ recId: rec.recId, startedAt: rec.startedAt, durationSec: rec.durationSec });
+    }
     await processJob();
   } finally {
     el.btnStopRec.disabled = false;
   }
 }
 
+// ── 녹음 중 미리 받아적기 ──
+/** 작업의 조각 결과 하나를 넣거나 바꾼다(조각 순서 유지). */
+function upsertSegment(job, rec) {
+  const others = job.segments.filter((r) => r.index !== rec.index);
+  job.segments = [...others, rec].sort((a, b) => a.index - b.index);
+}
+
+/**
+ * 녹음 중에 닫힌 조각 하나를 받아적기 전용 모델로 바로 받아적는다. 녹음은 멈추지 않는다.
+ * 실패한 조각은 녹음을 끝낸 뒤 원래 경로(일반 모델 대체 포함)로 다시 받아적는다.
+ */
+function transcribeEarly({ recId, index, startSec, blob }) {
+  const job = state.job;
+  const early = state.early;
+  if (!early?.accepting || !job || job.id !== early.jobId || job.recId !== recId) return;
+  const config = getConfig();
+  if (!canTranscribeAudio(config)) {
+    renderEarlyStatus();
+    return;
+  }
+  upsertSegment(job, { index, startSec, state: "working" });
+  persistJob();
+  renderEarlyStatus();
+  const t0 = performance.now();
+  const promise = transcribeSegmentEarly({
+    config,
+    blob,
+    mission: jobMission(),
+    signal: early.controller.signal,
+    onLog: (msg, level) => log(`[미리 받아적기] ${msg}`, level),
+    onModelUsed: (modelId) => (el.statUsedModel.textContent = modelId),
+    onTiming: (e) => recordTiming(job, { ...e, phase: "early", segment: index })
+  });
+  early.results.set(index, promise);
+  // 아직 녹음 중이고 같은 작업일 때만 결과를 쓴다. 녹음을 끝낸 뒤 온 결과는 녹음 뒤 받아적기가 results에서 넘겨받는다.
+  const stillMine = () => early.accepting && state.early === early && state.job === job;
+  promise.then(
+    (res) => {
+      log(`조각 ${index + 1} 미리 받아적음 · ${secondsSince(t0)}초 (${res.modelId})`, "ok");
+      if (!stillMine()) return;
+      upsertSegment(job, { index, startSec, state: "done", modelId: res.modelId, text: res.text, entries: res.entries });
+      persistJob();
+      renderEarlyStatus();
+    },
+    (err) => {
+      if (err.name === "AbortError") return;
+      log(`조각 ${index + 1} 미리 받아적기 실패 · ${secondsSince(t0)}초: ${err.message}`, "warn");
+      if (!stillMine()) return;
+      upsertSegment(job, { index, startSec, state: "failed", error: err.message });
+      persistJob();
+      renderEarlyStatus();
+    }
+  );
+}
+
+/** 이 작업의 미리 받아적기 결과(녹음 뒤 받아적기에 넘김). 다른 작업이면 null */
+function earlyResultsFor(job) {
+  return state.early && state.early.jobId === job.id ? state.early.results : null;
+}
+
+function stopEarly() {
+  state.early?.controller.abort();
+  state.early = null;
+}
+
+/** 녹음 화면의 미리 받아적기 상태 한 줄 */
+function renderEarlyStatus() {
+  const job = state.job;
+  if (!job?.recording) return;
+  if (!canTranscribeAudio(getConfig())) {
+    el.earlyStatus.textContent = "Gemini 키가 없어 녹음을 끝낸 뒤 받아적어요.";
+    return;
+  }
+  const count = (st) => job.segments.filter((r) => r.state === st).length;
+  const done = count("done");
+  const working = count("working");
+  const failed = count("failed");
+  if (done + working + failed === 0) {
+    el.earlyStatus.textContent = "약 14분마다 지난 부분을 Google(Gemini)로 보내 미리 받아적어요. 녹음을 끝내면 남은 부분만 받아적어요.";
+    return;
+  }
+  const parts = [];
+  if (done) parts.push(`${done}개 받아적음`);
+  if (working) parts.push(`${working}개 받아적는 중`);
+  if (failed) parts.push(`${failed}개는 녹음 뒤 다시`);
+  el.earlyStatus.textContent = `미리 받아적기: 조각 ${parts.join(" · ")}`;
+}
+
+function secondsSince(t0) {
+  return Math.round((performance.now() - t0) / 1000);
+}
+
 /** 새 대화를 시작할 때 지난 대화의 정리 결과를 비운다(보관 녹음과 내 분석 기록은 남긴다). */
 function resetSession() {
+  stopEarly();
+  state.stoppedAt = null;
   state.speechLines = [];
   state.job = null;
   state.transcript = null;
@@ -385,13 +521,15 @@ function resetSession() {
   el.speechInterimLine.textContent = "";
   el.resultModelNote.textContent = "";
   el.refineCard.open = false;
-  el.transcriptDetails.open = false;
+  el.earlyStatus.textContent = "";
+  renderTranscriptView(el.processTranscriptBox, { entries: [] });
+  el.processTranscriptCard.classList.add("hidden");
   clearSessionBackup();
   showError(el, "");
 }
 
 // ── 정리 작업 ──
-function startJob({ recId, startedAt, durationSec }) {
+function startJob({ recId, startedAt, durationSec, recording = false }) {
   el.resumeBanner.classList.add("hidden");
   state.job = {
     id: generateId("conv"),
@@ -401,7 +539,8 @@ function startJob({ recId, startedAt, durationSec }) {
     missionId: selectedMission()?.id || "",
     speechText: state.speechLines.join("\n"),
     segments: [],
-    result: null
+    result: null,
+    recording
   };
   persistJob();
 }
@@ -442,7 +581,9 @@ function setBusyText(text) {
   if (state.busy) el.busyText.textContent = text;
 }
 
-function llmHooks(signal) {
+/** 모델 호출 공통 훅. tag({ phase, segment })를 주면 그 호출의 시간을 이 작업의 기록에 남긴다. */
+function llmHooks(signal, tag = null) {
+  const job = state.job;
   return {
     signal,
     onLog: (msg, level) => {
@@ -451,8 +592,46 @@ function llmHooks(signal) {
     },
     onModelUsed: (modelId) => {
       el.statUsedModel.textContent = modelId;
-    }
+    },
+    onTiming: tag ? (e) => recordTiming(job, { ...e, ...tag }) : null
   };
+}
+
+// ── 처리에 걸린 시간 ──
+/** 그 작업이 아직 지금 작업일 때만 사건을 남긴다(파기·새 대화 뒤 늦게 온 기록은 버림). */
+function recordTiming(job, event) {
+  if (state.job !== job || !job?.timing) return;
+  job.timing.events.push(event);
+}
+
+/** 정리를 시작할 때 기록을 준비한다. 녹음이 아니라 보관 녹음·불러온 파일이면 정리를 시작한 때부터 잰다. */
+function ensureTiming(job) {
+  if (!job.timing) job.timing = createTiming({ origin: Date.now(), originLabel: "정리 시작" });
+  else if (!Number.isFinite(job.timing.origin)) {
+    // 녹음 중에 끊긴 대화를 이어 정리할 때
+    job.timing.origin = Date.now();
+    job.timing.originLabel = "정리 시작";
+  }
+  return job.timing;
+}
+
+function currentTimingSummary() {
+  return summarizeTiming(state.job?.timing);
+}
+
+/** 결과 화면과 처리 화면의 '처리에 걸린 시간' 카드를 그린다. 처리 화면 카드는 멈췄을 때(showOnProcess)만 보인다. */
+function renderTiming({ showOnProcess = false } = {}) {
+  const summary = currentTimingSummary();
+  renderTimingCard({ headlineEl: el.timingHeadline, body: el.timingBody, summary });
+  renderTimingCard({ headlineEl: el.processTimingHeadline, body: el.processTimingBody, summary });
+  el.processTimingCard.classList.toggle("hidden", !(showOnProcess && summary));
+}
+
+async function copyTiming(btn) {
+  const text = timingToText(currentTimingSummary());
+  if (!text) return;
+  await copyTextToClipboard(text, btn, btn.textContent);
+  log(`처리 시간 요약 복사 (${text.length}자)`, "ok");
 }
 
 function noteKeyProblem(err) {
@@ -473,12 +652,65 @@ function showProcessActions({ retryFailed = false, continuePartial = false, retr
   el.webLlmFallback.classList.toggle("hidden", !webLlm);
 }
 
-function renderProcessSummary(segmentCount) {
+function renderProcessSummary(segmentCount, earlyDone = 0) {
   const calls = estimateCallCount(segmentCount);
   const minutes = Math.max(1, Math.round((state.job?.durationSec || 0) / 60));
+  const early = earlyDone > 0 ? ` 녹음 중에 조각 ${earlyDone}개를 미리 받아적었어요.` : "";
+  const cut = state.job?.interrupted ? " 녹음이 중간에 끊겨 남은 부분까지만 정리해요." : "";
   el.processSummary.textContent =
-    `녹음 약 ${minutes}분 · 조각 ${segmentCount}개 · 모델 호출 약 ${calls}번(받아적기 ${segmentCount} + 초안·분석 1). ` +
+    `녹음 약 ${minutes}분 · 조각 ${segmentCount}개 · 모델 호출 약 ${calls}번(받아적기 ${segmentCount} + 초안·분석 1).${early}${cut} ` +
     "하루 한도에 걸린 모델은 건너뛰고 다음 모델로 이어 가요.";
+}
+
+/** 지금까지 받아적은 대본: 초안·분석에 넘긴 대본이 있으면 그것, 없으면 끝난 조각을 이은 것. 없으면 null */
+function currentTranscript() {
+  if (state.transcript) return state.transcript;
+  const job = state.job;
+  if (!job?.segments.some((r) => r.state === "done")) return null;
+  return { ...assembleTranscript(job.segments), unlabeled: false };
+}
+
+/** 처리 화면의 대본: 조각을 받아적을 때마다 채운다(초안·분석을 기다리지 않음). */
+function renderProcessTranscript() {
+  const t = currentTranscript();
+  el.processTranscriptCard.classList.toggle("hidden", !t);
+  if (!t) return;
+  const segs = state.job?.segments || [];
+  const done = segs.filter((r) => r.state === "done").length;
+  el.processTranscriptMeta.textContent = t.unlabeled
+    ? `Chrome 받아적기 글 · ${t.entries.length}줄`
+    : `조각 ${segs.length}개 중 ${done}개 받아적음 · ${t.entries.length}줄`;
+  renderTranscriptView(el.processTranscriptBox, { entries: t.entries, sections: t.sections });
+}
+
+/** 대본을 복사·내려받기용 글로. 없으면 "" */
+function transcriptTextNow() {
+  const t = currentTranscript();
+  return t?.entries.length ? transcriptToText({ entries: t.entries, sections: t.sections, startedAt: state.job?.startedAt }) : "";
+}
+
+async function copyTranscript(btn) {
+  const text = transcriptTextNow();
+  if (!text) return;
+  await copyTextToClipboard(text, btn, btn.textContent);
+  log(`대본 복사 (${text.length}자)`, "ok");
+}
+
+function downloadTranscript() {
+  const text = transcriptTextNow();
+  if (!text) return;
+  const d = new Date(state.job?.startedAt || Date.now());
+  const pad = (n) => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
+  const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `conversation-transcript_${stamp}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  log(`대본 내려받기: ${a.download}`, "ok");
 }
 
 function setAnalysisStep(text, cls = "") {
@@ -493,6 +725,7 @@ async function processJob({ allowMissing = false } = {}) {
   goTo("process");
   showError(el, "");
   showProcessActions();
+  el.processTimingCard.classList.add("hidden");
   el.processSummary.textContent = "";
   await refreshRecordings();
   const config = getConfig();
@@ -521,27 +754,47 @@ async function processJob({ allowMissing = false } = {}) {
     showError(el, "보관함에서 녹음을 찾지 못했습니다. 이미 삭제되었을 수 있습니다.");
     return;
   }
-  renderProcessSummary(segments.length);
-  if (job.segments.length === 0) job.segments = segments.map((s) => ({ index: s.index, startSec: s.startSec, state: "pending" }));
+  // 녹음을 끝낸 뒤에야 생긴 조각(마지막 조각)과 끊긴 조각도 받아적도록 보관함의 조각 목록과 맞춘다.
+  job.segments = reconcileSegmentResults(job.segments, segments);
+  renderProcessSummary(segments.length, job.segments.filter((r) => r.state === "done").length);
   renderSegmentList(el.segmentList, job.segments);
   setAnalysisStep("받아적기가 끝나면 시작해요");
 
   const todo = job.segments.filter((r) => r.state !== "done").length;
+  // 받아적을 조각이 남았으면 지난번에 이은 대본은 낡았다: 조각에서 다시 이어 보여 준다.
+  if (todo > 0) state.transcript = null;
+  renderProcessTranscript();
+  const timing = ensureTiming(job);
   if (todo > 0 && !allowMissing) {
+    const t0 = performance.now();
+    markPhase(timing, "transcribe", "start");
     try {
-      await runBusy(`조각 ${segments.length}개를 받아적는 중… 조각마다 20초–1분쯤 걸려요`, async (signal) => {
+      await runBusy(`조각 ${todo}개를 받아적는 중… 조각마다 20초–1분쯤 걸려요`, async (signal) => {
         job.segments = await transcribeSegments({
           segments,
           results: job.segments,
           signal,
           concurrency: TRANSCRIBE_CONCURRENCY,
-          transcribe: ({ blob, previousLines, overlapSec }) =>
-            transcribeSegment({ config: getConfig(), blob, mission: jobMission(), previousLines, overlapSec, ...llmHooks(signal) }),
+          early: earlyResultsFor(job),
+          transcribe: async ({ blob, previousLines, overlapSec, index }) => {
+            const t1 = performance.now();
+            const res = await transcribeSegment({
+              config: getConfig(),
+              blob,
+              mission: jobMission(),
+              previousLines,
+              overlapSec,
+              ...llmHooks(signal, { phase: "transcribe", segment: index })
+            });
+            log(`조각 ${index + 1} 받아적기 · ${secondsSince(t1)}초 (${res.modelId})`, "info");
+            return res;
+          },
           onProgress: (results) => {
             // 조각을 동시에 받아적으므로, 다른 작업으로 바뀐 뒤 늦게 끝난 조각은 화면에 쓰지 않는다.
             if (state.job !== job) return;
             job.segments = results;
             renderSegmentList(el.segmentList, results);
+            renderProcessTranscript();
             persistJob();
             const doneCount = results.filter((r) => r.state === "done").length;
             setBusyText(`조각 ${segments.length}개 중 ${doneCount}개 받아적음…`);
@@ -554,6 +807,9 @@ async function processJob({ allowMissing = false } = {}) {
       log(`받아적기 실패: ${err.message}`, "err");
     }
     if (state.job !== job) return;
+    markPhase(timing, "transcribe", "end");
+    persistJob();
+    log(`받아적기 단계 · ${secondsSince(t0)}초 (조각 ${todo}개)`, "info");
     for (const r of job.segments) {
       if (r.state === "failed") {
         noteKeyProblem(new Error(r.error));
@@ -568,6 +824,7 @@ async function processJob({ allowMissing = false } = {}) {
     setAnalysisStep("빠진 조각이 있어 멈췄어요", "is-failed");
     if (done === 0) showError(el, "녹음을 받아적지 못했어요. 녹음은 보관함에 그대로 있으니 잠시 뒤 다시 시도할 수 있어요.");
     showProcessActions({ retryFailed: true, continuePartial: done > 0, speech: done === 0 && Boolean(job.speechText) });
+    renderTiming({ showOnProcess: true });
     return;
   }
   await runAnalysis();
@@ -578,6 +835,7 @@ async function runAnalysis() {
   const job = state.job;
   if (!job.segments.some((r) => r.state === "done")) return;
   state.transcript = { ...assembleTranscript(job.segments), unlabeled: false };
+  renderProcessTranscript();
   await analyzeAndShow();
 }
 
@@ -586,6 +844,7 @@ async function runAnalysisFromSpeech() {
   const lines = job.speechText.split(/\n+/).map((t) => t.trim()).filter(Boolean);
   state.transcript = { entries: lines.map((text) => ({ speaker: "", start: null, end: null, text })), sections: [], unlabeled: true };
   renderSegmentList(el.segmentList, []);
+  renderProcessTranscript();
   el.processSummary.textContent = "화자 구분 없이 Chrome 받아적기 글로 정리해요. 화자는 모델이 문맥으로 짐작합니다.";
   await analyzeAndShow();
 }
@@ -595,10 +854,13 @@ async function analyzeAndShow() {
   const { entries, unlabeled } = state.transcript;
   showProcessActions();
   setAnalysisStep(`대본 ${entries.length}줄로 쓰는 중…`, "is-working");
+  const timing = ensureTiming(job);
+  markPhase(timing, "analysis", "start");
   persistJob();
+  const t0 = performance.now();
   try {
-    await runBusy("초안과 대화 분석을 쓰는 중… 보통 20–90초 걸려요", async (signal) => {
-      const hooks = llmHooks(signal);
+    await runBusy("초안과 대화 분석을 쓰는 중… 보통 20–90초 걸려요. 받아적은 대본은 아래에서 먼저 볼 수 있어요", async (signal) => {
+      const hooks = llmHooks(signal, { phase: "analysis" });
       const res = await analyzeConversation({
         entries,
         unlabeled,
@@ -609,8 +871,14 @@ async function analyzeAndShow() {
         generate: (prompt) => generateJson({ config: getConfig(), prompt, ...hooks })
       });
       job.result = { ...res, createdAt: Date.now() };
+      markPhase(timing, "analysis", "end", Date.now(), { ok: true });
+      timing.doneAt = Date.now();
       setAnalysisStep(`완료 · ${res.modelId}${res.calls > 1 ? ` · 호출 ${res.calls}번` : ""}`, "is-done");
-      log(`초안·분석 완료 (${res.modelId}, 호출 ${res.calls}번)`, "ok");
+      log(`초안·분석 완료 · ${secondsSince(t0)}초 (${res.modelId}, 호출 ${res.calls}번)`, "ok");
+      if (state.stoppedAt !== null) {
+        log(`녹음을 끝내고 결과까지 · ${secondsSince(state.stoppedAt)}초`, "ok");
+        state.stoppedAt = null;
+      }
       persistJob();
       showResult({ fresh: true });
     });
@@ -618,8 +886,13 @@ async function analyzeAndShow() {
     noteKeyProblem(err);
     setAnalysisStep("실패", "is-failed");
     showError(el, `초안·분석을 만들지 못했습니다:\n${err.message}`);
-    log(`초안·분석 실패: ${err.message}`, "err");
+    log(`초안·분석 실패 · ${secondsSince(t0)}초: ${err.message}`, "err");
+    if (state.job === job) {
+      markPhase(timing, "analysis", "end", Date.now(), { ok: false });
+      persistJob();
+    }
     showProcessActions({ retryAnalysis: true, webLlm: true });
+    renderTiming({ showOnProcess: true });
   }
 }
 
@@ -649,6 +922,7 @@ function showResult({ fresh = false, fillDrafts = fresh } = {}) {
   renderRoleLabels();
   renderReflection();
   renderTranscript();
+  renderTiming();
   if (state.screen !== "result") goTo("result");
   selectTab(fresh ? "drafts" : state.tab);
   saveMyObservation();
@@ -698,15 +972,20 @@ function renderTranscript() {
   });
 }
 
+const RESULT_TABS = [
+  { key: "drafts", tab: "tabDrafts", panel: "panelDrafts" },
+  { key: "reflection", tab: "tabReflection", panel: "panelReflection" },
+  { key: "transcript", tab: "tabTranscript", panel: "panelTranscript" }
+];
+
 function selectTab(tab) {
-  state.tab = tab === "reflection" ? "reflection" : "drafts";
-  const drafts = state.tab === "drafts";
-  el.panelDrafts.classList.toggle("hidden", !drafts);
-  el.panelReflection.classList.toggle("hidden", drafts);
-  el.tabDrafts.classList.toggle("is-active", drafts);
-  el.tabReflection.classList.toggle("is-active", !drafts);
-  el.tabDrafts.setAttribute("aria-selected", String(drafts));
-  el.tabReflection.setAttribute("aria-selected", String(!drafts));
+  state.tab = RESULT_TABS.some((t) => t.key === tab) ? tab : "drafts";
+  for (const t of RESULT_TABS) {
+    const on = t.key === state.tab;
+    el[t.panel].classList.toggle("hidden", !on);
+    el[t.tab].classList.toggle("is-active", on);
+    el[t.tab].setAttribute("aria-selected", String(on));
+  }
 }
 
 /** ⇄: 역할 이름표만 바꾼다. 초안·분석은 화자 기준이라 그대로 맞다(모델 호출 없음). */
@@ -916,7 +1195,7 @@ async function checkResumeOnLoad() {
   const recordings = await refreshRecordings();
   if (!backup && recordings.length === 0) return;
   const parts = [];
-  if (backup) parts.push(backup.result ? "정리한 대화 결과" : "정리하다 만 대화");
+  if (backup) parts.push(backup.result ? "정리한 대화 결과" : backup.recording ? "녹음 중에 끊긴 대화" : "정리하다 만 대화");
   if (recordings.length) parts.push(`녹음 ${recordings.length}개(${formatBytes(recordings.reduce((a, r) => a + r.size, 0))})`);
   el.resumeDesc.textContent = `${parts.join(" · ")}가 이 브라우저에 남아 있어요. 이어서 보거나, 다 썼으면 지워 주세요.`;
   el.btnResume.classList.toggle("hidden", !backup);
@@ -935,6 +1214,15 @@ async function resumeLastSession() {
     showResult({ fillDrafts: true });
     return;
   }
+  if (job.recording) {
+    // 녹음 중에 탭이 닫혔다: 보관함에 남은 데까지를 녹음으로 보고 정리한다.
+    const rec = (await store.list()).find((r) => r.recId === job.recId);
+    Object.assign(job, { recording: false, interrupted: true, durationSec: rec?.durationSec || job.durationSec || 0 });
+    log("녹음이 중간에 끊겼어요. 보관함에 남은 데까지 정리해요.", "warn");
+  }
+  if (job.timing && !job.timing.doneAt && Number.isFinite(job.timing.origin)) {
+    addTimingNote(job.timing, "새로고침 뒤 이어서 정리해, 전체 시간에 쉰 시간이 들어 있어요.");
+  }
   log("정리하다 만 대화를 이어 갑니다. 받아적은 조각은 다시 부르지 않아요.", "info");
   await processJob();
 }
@@ -943,7 +1231,9 @@ async function resumeLastSession() {
 async function purgeAll({ keepKey = false, keepHabits = false } = {}) {
   showError(el, "");
   state.busy?.controller.abort();
+  stopEarly();
   if (recorder.isActive()) await recorder.stop();
+  setMissionLocked(false);
   resetSession();
   await store.clearAll();
   if (!keepHabits && state.db) await clearIdbStore(state.db, STORE_HABIT_RECORDS);
@@ -1054,12 +1344,23 @@ function bindEvents() {
 
   // 정리 중
   el.btnCancelBusy.addEventListener("click", () => state.busy?.controller.abort());
+  // 다시 시도하면 누르기 전까지 기다린 시간이 전체 시간에 섞인다고 기록에 남긴다.
+  const noteRetry = () => addTimingNote(state.job?.timing, "다시 시도 버튼으로 이어서 정리해, 전체 시간에 누르기 전까지 기다린 시간이 들어 있어요.");
   el.btnRetryFailed.addEventListener("click", () => {
+    noteRetry();
     for (const r of state.job?.segments || []) if (r.state === "failed") r.state = "pending";
     processJob();
   });
-  el.btnContinuePartial.addEventListener("click", () => processJob({ allowMissing: true }));
-  el.btnRetryAnalysis.addEventListener("click", () => (state.transcript ? analyzeAndShow() : processJob()));
+  el.btnContinuePartial.addEventListener("click", () => {
+    noteRetry();
+    processJob({ allowMissing: true });
+  });
+  el.btnRetryAnalysis.addEventListener("click", () => {
+    noteRetry();
+    return state.transcript ? analyzeAndShow() : processJob();
+  });
+  el.btnCopyTiming.addEventListener("click", () => copyTiming(el.btnCopyTiming));
+  el.btnCopyTimingProcess.addEventListener("click", () => copyTiming(el.btnCopyTimingProcess));
   el.btnUseSpeechText.addEventListener("click", runAnalysisFromSpeech);
   el.btnHintSettings.addEventListener("click", () => openSettings("녹음을 정리하려면 Gemini 키가 필요해요.", () => processJob()));
   el.btnCopyWebLlmPrompt.addEventListener("click", copyWebLlmPrompt);
@@ -1067,6 +1368,11 @@ function bindEvents() {
   // 결과 (탭 전환은 그리기만 한다)
   el.tabDrafts.addEventListener("click", () => selectTab("drafts"));
   el.tabReflection.addEventListener("click", () => selectTab("reflection"));
+  el.tabTranscript.addEventListener("click", () => selectTab("transcript"));
+  el.btnCopyTranscript.addEventListener("click", () => copyTranscript(el.btnCopyTranscript));
+  el.btnDownloadTranscript.addEventListener("click", downloadTranscript);
+  el.btnCopyTranscriptLive.addEventListener("click", () => copyTranscript(el.btnCopyTranscriptLive));
+  el.btnDownloadTranscriptLive.addEventListener("click", downloadTranscript);
   el.btnNewSession.addEventListener("click", () => {
     resetSession();
     goTo("home");
@@ -1109,6 +1415,7 @@ async function init() {
   if (stored.fromLocation) log(`주소창에서 API 주소를 받았습니다 (${stored.baseUrl}).`, "info");
   el.webSpeechCheckbox.checked = loadWebSpeechPref();
   renderMissionOptions(el, MISSIONS, loadMissionPref());
+  el.missionSelect.dataset.title = el.missionSelect.title;
   syncMissionChip();
   qrKey.restore();
   renderModelSelectOptions(el, [], modelListKind());

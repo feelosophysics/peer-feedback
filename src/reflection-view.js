@@ -3,7 +3,7 @@
 import { formatSeconds } from "./metrics.js";
 import { BEHAVIORS, QUESTION_DEPTHS, RELATIONS, aggregateRecords, behaviorLabel, depthLabel, labelOfRole } from "./habits.js";
 import { formatLabeledLine } from "./transcript.js";
-import { sectionNeedsCheck } from "./chunking.js";
+import { transcriptRows } from "./pipeline.js";
 
 const LANE_CLASS = { 평가자: "sp-reviewer", 피평가자: "sp-reviewee", 기타: "sp-unknown" };
 const RELATION_CLASS = { "미션 관련": "rel-mission", "미션 밖 탐구": "rel-explore", 잡담: "rel-chat" };
@@ -380,32 +380,34 @@ export function renderReflectionView(container, view) {
 }
 
 /**
- * 읽기 전용 대본. 확인이 필요한 구간(조각 이음새에서 화자 대응을 확신하지 못한 곳) 앞에는 ⇄ 버튼을 둔다.
- * onSwapSection(sectionIndex)
+ * 대본 보기. 안내가 필요한 구간(받아적지 못함·일반 모델이 받아적음·이음새 확인) 앞에 안내 줄을 넣는다.
+ * onSwapSection을 주면 이음새 확인 구간에 '이 구간 화자 바꾸기' 버튼을 단다(받아적는 중에는 주지 않는다).
  */
-export function renderTranscriptView(container, { entries, sections = [], onSwapSection }) {
+export function renderTranscriptView(container, { entries, sections = [], onSwapSection = null, emptyText = "" }) {
   container.innerHTML = "";
+  if (!entries.length && emptyText) {
+    container.appendChild(makeEl("p", "help-text", emptyText));
+    return;
+  }
   const list = makeEl("ol", "transcript-view");
-  let lastSection = null;
-  entries.forEach((e, i) => {
-    if (e.section !== undefined && e.section !== lastSection) {
-      const sec = sections.find((s) => s.index === e.section);
-      if (sec && sectionNeedsCheck(sec)) {
-        const note = makeEl("li", "section-check");
-        const why = sec.status === "gap" ? "앞 조각을 받아적지 못해 이어진 부분" : "조각 이음새에서 화자를 확실히 맞추지 못한 부분";
-        note.appendChild(makeEl("span", "", `${Math.round((sec.startSec || 0) / 60)}분부터: ${why}이에요. 화자가 뒤바뀌었으면 `));
+  for (const row of transcriptRows({ entries, sections })) {
+    if (row.note) {
+      const note = makeEl("li", "section-check");
+      note.appendChild(makeEl("span", "", row.note.text));
+      if (row.note.canSwap && onSwapSection) {
+        note.appendChild(makeEl("span", "", " 화자가 뒤바뀌었으면 "));
         const btn = makeEl("button", "btn-secondary btn-sm", "⇄ 이 구간 화자 바꾸기");
         btn.type = "button";
-        btn.addEventListener("click", () => onSwapSection?.(sec.index));
+        btn.addEventListener("click", () => onSwapSection(row.note.section));
         note.appendChild(btn);
-        list.appendChild(note);
       }
-      lastSection = e.section;
+      list.appendChild(note);
+      continue;
     }
-    const li = makeEl("li", "transcript-line", formatLabeledLine(e));
-    li.value = i + 1;
+    const li = makeEl("li", "transcript-line", formatLabeledLine(row.entry));
+    li.value = row.number;
     list.appendChild(li);
-  });
+  }
   container.appendChild(list);
 }
 

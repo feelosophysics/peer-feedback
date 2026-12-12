@@ -192,7 +192,8 @@ export function formatLabeledLine(entry) {
   const time = hasStart
     ? `[${formatClock(entry.start)}${hasEnd ? `–${formatClock(entry.end)}` : ""}] `
     : "";
-  return `${time}${entry.speaker}: ${entry.text}`;
+  // 화자가 없는 줄(Chrome 받아적기 글)은 말만 쓴다.
+  return `${time}${entry.speaker ? `${entry.speaker}: ` : ""}${entry.text}`;
 }
 
 /**

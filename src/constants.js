@@ -34,6 +34,9 @@ export const GEMINI_DEFAULT_BASE_URL = `https://${GEMINI_HOST}`;
 // 받아적기 순서는 전용 모델(TRANSCRIBE_MODEL)이 실패했을 때 쓰는 대체 순서다. 초안·분석의 1순위(Hydrogen)는 하루 한도를 아끼려고 맨 뒤에 둔다.
 export const GEMINI_TRANSCRIBE_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-4-hydrogen"];
 export const GEMINI_ANALYSIS_MODELS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"];
+// 모델마다 정해 두는 생각(thinking) 수준. 적지 않은 모델은 모델 기본값을 쓴다.
+// Hydrogen은 기본이 high라 초안·분석이 오래 걸려 medium으로 낮춘다(3.8·3.6은 기본이 medium).
+export const GEMINI_THINKING_LEVELS = { "gemini-4-hydrogen": "medium" };
 // 무료 등급의 분당 요청 한도(모델당 5회)를 넘지 않도록 같은 모델 호출 사이에 두는 간격
 export const GEMINI_MIN_CALL_GAP_MS = 12500;
 // 받아적기 전용 모델. 화자와 단어 시각을 소리에서 재어 준다. 실패하면 위 받아적기 모델 순서로 넘어간다.

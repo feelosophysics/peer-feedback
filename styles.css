@@ -1639,6 +1639,20 @@ canvas#waveformCanvas {
 .transcript-line { padding: 1px 0; white-space: pre-wrap; }
 .transcript-line::marker { color: var(--text-subtle); font-size: 0.78rem; }
 .section-check { list-style: none; margin: 8px 0 8px -3em; padding: 8px 12px; border-radius: 8px; background: var(--warn-soft); font-size: 0.86rem; }
+.transcript-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+#processTranscriptCard { margin-top: 16px; }
+#processTranscriptCard .transcript-view { max-height: 45vh; }
+.early-status { margin: 10px 0 0; text-align: center; }
+
+/* ── 처리에 걸린 시간 ── */
+.timing-card { margin-top: 16px; }
+.timing-card > summary { cursor: pointer; }
+.timing-card[open] > summary { margin-bottom: 8px; }
+.timing-actions { display: flex; justify-content: flex-end; }
+.timing-subtitle { margin: 14px 0 6px; font-size: 0.9rem; }
+.timing-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+.timing-table th, .timing-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+.timing-table th { color: var(--text-muted); font-weight: 600; }
 
 /* ── 내 분석 기록 ── */
 .history-card { margin-top: 24px; }
