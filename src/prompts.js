@@ -4,14 +4,12 @@
 // 빌더는 모두 { system, user } 객체를 돌려준다(웹 LLM용만 한 덩어리 글).
 
 import { DRAFT_CHAR_LIMIT } from "./constants.js";
-import { BEHAVIORS, QUESTION_DEPTHS, RELATIONS } from "./habits.js";
 
 export const TONE_OPTIONS = ["warm_casual", "polite_haeyo", "plain_bullets"];
 export const DEFAULT_TONE = "warm_casual";
 export const POINT_KINDS = ["질문", "설명", "함께 해결", "배운 점", "개선", "여담"];
-export { RELATIONS };
 
-export const ROLE_BLOCK = `당신은 동료평가 대화를 정리해 피드백 초안을 쓰고, 두 사람의 말하기 습관을 관찰하는 도우미입니다.`;
+export const ROLE_BLOCK = `당신은 동료평가 대화를 정리해 피드백 초안을 쓰고, 두 사람이 서로 알아듣기 쉽게 말했는지 관찰하는 도우미입니다.`;
 
 export const CONTEXT_BLOCK = `[상황]
 - 소프트웨어 학습 과정의 대면 동료평가 대화입니다. 한 사람은 평가자, 다른 한 사람은 피평가자입니다.
@@ -107,25 +105,24 @@ export function getLengthInstruction(length) {
   return "각 초안은 대화 근거만큼 씁니다(대략 400–900자). 근거가 적으면 짧게 끝내고, 분량을 채우려고 늘리지 않습니다.";
 }
 
-// 줄마다 붙일 짧은 기호. 출력 길이를 줄이려고 해당하는 칸만 적게 한다.
-export function lineCodeRules({ unlabeled = false } = {}) {
-  const depths = QUESTION_DEPTHS.map((d) => `  - ?${d.code} ${d.label}: ${d.hint} (예: "${d.example}")`).join("\n");
-  const behaviors = BEHAVIORS.map((b) => `  - ${b.code} ${b.label}: ${b.hint} (예: "${b.example}")`).join("\n");
-  return `[말하기 관찰 규칙 — 나만 보는 돌아보기용, 초안에는 넣지 않음]
-두 사람 모두의 줄을 관찰합니다. 좋고 나쁨을 판단하거나 점수를 매기지 않고, 그 줄에서 일어난 일만 기호로 적습니다. 비율이나 개수는 계산하지 않습니다.
-- lines: 기호를 붙일 줄만 "줄번호 기호 기호" 형식의 글로 적습니다(예: "12 ?3^ R", "15 E R L").${
-    unlabeled
-      ? '\n- 이 대본은 화자 표시가 없으므로 lines에 모든 줄을 빠짐없이 적고, 줄 번호 바로 뒤에 화자 라벨을 씁니다(예: "12 화자1 ?3", "13 화자2 R").'
-      : ""
+// 돌아보기용 관찰. 모든 줄에 기호를 붙이지 않고, 판단이 필요한 줄만 골라 적게 한다(시간 지표는 브라우저가 계산).
+// longLines: 브라우저가 고른 긴 발언 줄 번호(이 대화 발언 길이 상위 10%)
+export function observationRules({ unlabeled = false, longLines = [] } = {}) {
+  return `[돌아보기 관찰 규칙 — 나만 보는 참고용, 초안에는 넣지 않음]
+두 사람 모두를 관찰합니다. 좋고 나쁨을 판단하거나 점수·비율을 매기지 않고, 해당하는 줄만 고릅니다. quote는 그 줄의 표현을 원문 그대로 짧게 옮깁니다.${
+    unlabeled ? '\n- lines: 이 대본은 화자 표시가 없으므로 모든 줄을 "줄번호 화자라벨" 형식으로 빠짐없이 적습니다(예: "12 화자1").' : ""
   }
-- 질문: 상대의 답이나 반응을 청하는 말이면 질문입니다. 물음표가 없어도 "x 방법이 y일지도 몰라요"처럼 상대 의견을 청하는 완곡한 추측은 질문으로 봅니다. 물음표가 있어도 답을 청하지 않는 혼잣말·수사적 표현은 질문이 아닙니다. 질문이면 깊이를 하나 고릅니다.
-${depths}
-- ^ 꼬리질문: 바로 앞에서 상대가 한 답의 내용을 받아 더 파고든 질문이면 질문 기호 뒤에 붙입니다("?3^").
-- 말하기 행동: 그 줄에서 실제로 한 행동만 붙입니다(여러 개 가능).
-${behaviors}
-- topics: 대화 성격이 이어지는 구간을 { "from", "to", "relation" }로 적습니다. relation은 ${RELATIONS.map((r) => `"${r}"`).join(" | ")} 중 하나입니다. 모든 줄이 어느 구간에 들어가게 합니다.
-- examples: 기호마다, 화자마다 가장 잘 보여 주는 줄을 1–2개 골라 { "code", "line", "quote" }로 적습니다. code는 질문이면 "Q" 뒤에 깊이 숫자("Q3"), 행동이면 영문 기호입니다. quote는 그 줄의 표현을 원문 그대로 짧게 옮깁니다.
-- suggestions: 화자마다 다음 대화에서 해 볼 만한 것을 2–3개, 청유형 한 문장으로 씁니다(예: "다음엔 설명을 시작하기 전에 결론을 먼저 말해 보면 어떨까요?"). 지시하거나 평가하는 말투는 쓰지 않습니다. 근거가 된 줄을 { "speaker", "text", "line", "quote" }로 붙이고, quote는 그 줄의 원문 그대로입니다.`;
+- questions: 상대의 답이나 반응을 청하는 말입니다. 물음표가 없어도 상대 의견을 청하는 완곡한 추측은 질문이고, 답을 청하지 않는 혼잣말·수사적 표현은 질문이 아닙니다. 진행 확인("화면 보이세요?") 같은 질문은 빼고, 대화 내용에 관한 질문만 적습니다.
+  - answered: 상대가 그 질문에 실제로 답했으면 true, 다른 이야기로 넘어가거나 답하지 못했으면 false입니다.
+  - followUpOf: 바로 앞에서 상대가 한 답을 받아 더 파고든 질문이면, 그 답을 끌어낸 앞 질문의 줄 번호입니다. 아니면 null입니다.
+- topicStarts: 새 화제를 처음 꺼낸 줄과 화제 이름(짧게)입니다.
+- confusions: 듣는 사람이 앞의 말을 이해하지 못했거나 확인이 필요해 되묻거나 다시 확인한 줄입니다(예: "그 두 번째 거요?", "무슨 뜻이에요?", "다시 한번만요"). 맞장구는 빼고, 동의를 구하는 질문도 빼고, 상대 말의 뜻·대상을 되짚는 것만 적습니다.
+- paraphrases: 상대 말을 자기 말로 다시 정리해 맞게 이해했는지 확인한 줄입니다(예: "그러니까 순서만 바꾸면 된다는 거죠?").
+- vagueRefs: "그거", "저번 거", "아까 그"처럼 가리키는 대상이 앞 대화에 분명히 없어 듣는 사람이 짐작해야 하는 지시어가 든 줄입니다. 앞에서 바로 말한 대상을 가리키면 적지 않습니다.
+- pointFirst: 아래 [긴 발언] 줄마다, 그 발언의 요지(결론·주장·요청)가 첫 문장에 나왔으면 first true, 설명 뒤에 나오거나 요지가 없으면 false입니다. [긴 발언]이 없으면 빈 배열입니다.
+- terms: 같은 대상을 두 사람이 서로 다른 이름으로 부른 경우만 적습니다. names에는 화자마다 쓴 이름과 그 이름이 나온 줄을 넣고(이름은 대본 원문 그대로), 나중에 두 사람이 같은 이름으로 부르게 됐으면 sharedFrom에 그 줄 번호를, 끝까지 달랐으면 null을 씁니다.
+- feedbacks: 상대의 작업·설명에 대한 평가나 조언을 말한 줄입니다. grounded는 대화 속 구체적 장면·코드·말을 근거로 들었으면 true, "전체적으로 좋았어요"처럼 근거가 없으면 false입니다. nextAction은 상대가 다음에 해 볼 행동까지 말했으면 true입니다.
+[긴 발언] ${longLines.length ? longLines.join(", ") + "번 줄" : "없음"}`;
 }
 
 const DRAFTS_SCHEMA = `"drafts": [
@@ -135,11 +132,16 @@ const DRAFTS_SCHEMA = `"drafts": [
 const ROLES_SCHEMA = `"roles": [ { "speaker": "화자1", "role": "평가자" | "피평가자", "line": 3, "quote": "근거가 된 대본 원문" } ]`;
 const POINTS_SCHEMA = `"points": [ { "speaker": "화자1" | "공통", "topic": "짧은 주제", "kind": "${POINT_KINDS[0]}", "quote": "대본 원문 또는 빈 문자열", "summary": "1–2문장" } ]`;
 const ANALYSIS_SCHEMA = [
-  `"topics": [ { "from": 1, "to": 40, "relation": "${RELATIONS[0]}" } ]`,
-  `"lines": [ "3 ?1", "5 P R", "8 ?3^" ]`,
-  `"examples": [ { "code": "R", "line": 5, "quote": "대본 원문" } ]`,
-  `"suggestions": [ { "speaker": "화자1", "text": "청유형 한 문장", "line": 5, "quote": "대본 원문" } ]`
+  `"questions": [ { "line": 8, "quote": "대본 원문", "answered": true, "followUpOf": 5 } ]`,
+  `"topicStarts": [ { "line": 3, "title": "캐시 설계" } ]`,
+  `"confusions": [ { "line": 40, "quote": "대본 원문" } ]`,
+  `"paraphrases": [ { "line": 22, "quote": "대본 원문" } ]`,
+  `"vagueRefs": [ { "line": 31, "quote": "대본 원문" } ]`,
+  `"pointFirst": [ { "line": 12, "first": true } ]`,
+  `"terms": [ { "target": "대상", "names": [ { "line": 5, "name": "대본 원문 이름" }, { "line": 9, "name": "대본 원문 이름" } ], "sharedFrom": null } ]`,
+  `"feedbacks": [ { "line": 50, "quote": "대본 원문", "grounded": true, "nextAction": false } ]`
 ];
+const LINES_SCHEMA = `"lines": [ "1 화자1", "2 화자2" ]`;
 
 function draftBlock({ tone, length }) {
   return `${DRAFT_RULES}
@@ -170,7 +172,7 @@ function transcriptSection(numberedTranscript, title = "대화 대본 (줄 번�
  * 대본 전체로 초안 두 개 + 역할 추정 + 대화 포인트 + 말하기 관찰을 한 번에 만든다.
  * unlabeled: 화자 표시가 없는 대본(Chrome 받아적기)이면 true
  */
-export function buildFullAnalysisPrompt({ tone = DEFAULT_TONE, length = "medium", numberedTranscript = "", mission = null, unlabeled = false } = {}) {
+export function buildFullAnalysisPrompt({ tone = DEFAULT_TONE, length = "medium", numberedTranscript = "", mission = null, unlabeled = false, longLines = [] } = {}) {
   const system = joinBlocks([
     ROLE_BLOCK,
     CONTEXT_BLOCK,
@@ -180,32 +182,30 @@ export function buildFullAnalysisPrompt({ tone = DEFAULT_TONE, length = "medium"
 1. 화자마다 역할(평가자 / 피평가자)을 추정합니다.
 2. 두 피드백 초안을 씁니다.
 3. 대화 포인트를 뽑습니다.
-4. 두 사람의 말하기를 줄 단위 기호로 관찰하고, 화자마다 청유형 제안을 씁니다.`,
+4. 돌아보기 관찰 규칙에 맞는 줄을 고릅니다.`,
     ROLE_RULES,
     draftBlock({ tone, length }),
     POINT_RULES,
-    lineCodeRules({ unlabeled }),
+    observationRules({ unlabeled, longLines }),
     // 초안을 맨 앞에 둔다: 응답이 길이 한도에서 잘려도 초안은 살릴 수 있게.
-    jsonBlock([DRAFTS_SCHEMA, ROLES_SCHEMA, POINTS_SCHEMA, ...ANALYSIS_SCHEMA])
+    jsonBlock([DRAFTS_SCHEMA, ROLES_SCHEMA, POINTS_SCHEMA, ...ANALYSIS_SCHEMA, ...(unlabeled ? [LINES_SCHEMA] : [])])
   ]);
   const user = joinBlocks([missionSection(mission), transcriptSection(numberedTranscript)]);
   return { system, user };
 }
 
-/**
- * 초안 응답이 길이 한도에서 잘렸을 때 쓰는 관찰 전용 프롬프트. range를 주면 그 줄만 관찰하게 한다(줄 번호는 전체 기준).
- */
-export function buildHabitAnalysisPrompt({ numberedTranscript = "", mission = null, unlabeled = false, range = null } = {}) {
+/** 초안 응답이 길이 한도에서 잘렸을 때 쓰는 관찰 전용 프롬프트 */
+export function buildHabitAnalysisPrompt({ numberedTranscript = "", mission = null, unlabeled = false, longLines = [] } = {}) {
   const system = joinBlocks([
     ROLE_BLOCK,
     CONTEXT_BLOCK,
     unlabeled ? UNLABELED_SOURCE_BLOCK : SOURCE_BLOCK,
     mission ? MISSION_RULES : "",
     `[할 일]
-${range ? `대본 가운데 ${range.from}–${range.to}번 줄만 관찰합니다(나머지 줄은 맥락으로만 읽음). ` : ""}화자마다 역할을 추정하고, 두 사람의 말하기를 줄 단위 기호로 관찰하고, 화자마다 청유형 제안을 씁니다.`,
+화자마다 역할을 추정하고, 돌아보기 관찰 규칙에 맞는 줄을 고릅니다.`,
     ROLE_RULES,
-    lineCodeRules({ unlabeled }),
-    jsonBlock([ROLES_SCHEMA, ...ANALYSIS_SCHEMA])
+    observationRules({ unlabeled, longLines }),
+    jsonBlock([ROLES_SCHEMA, ...ANALYSIS_SCHEMA, ...(unlabeled ? [LINES_SCHEMA] : [])])
   ]);
   const user = joinBlocks([missionSection(mission), transcriptSection(numberedTranscript)]);
   return { system, user };

@@ -3,7 +3,7 @@ import { SEGMENT_CONTEXT_LINES, SEGMENT_OVERLAP_SECONDS, TRANSCRIBE_MODEL } from
 import { mergeSegments, sectionNeedsCheck } from "./chunking.js";
 import { formatLabeledLine, parseLabeledTranscript } from "./transcript.js";
 import { buildFullAnalysisPrompt, buildHabitAnalysisPrompt } from "./prompts.js";
-import { mergeAnalysisParts } from "./habits.js";
+import { computeTimeMetrics } from "./habits.js";
 import { normalizeConversationPoints } from "./metrics.js";
 import { normalizeDrafts, parseModelJson, salvageDraftsFromText } from "./utils.js";
 
@@ -183,14 +183,16 @@ function tryParse(text) {
 
 /**
  * 초안 + 역할 + 포인트 + 말하기 관찰을 한 번에 받는다.
- * 응답이 길이 한도(MAX_TOKENS)에서 잘렸으면 초안은 살리고, 관찰만 대본을 반으로 나눠 두 번 더 부른다.
+ * 응답이 길이 한도(MAX_TOKENS)에서 잘렸으면 초안은 살리고, 돌아보기 관찰만 한 번 더 부른다.
  * generate(prompt) → { text, modelId, finishReason }
  * 돌려주는 값: { drafts, points, analysisRaw, modelId, calls, partial }
  */
-export async function analyzeConversation({ entries, generate, mission = null, tone, length, unlabeled = false, onLog }) {
+export async function analyzeConversation({ entries, sections = [], generate, mission = null, tone, length, unlabeled = false, onLog }) {
   const speakers = [...new Set(entries.map((e) => e.speaker).filter(Boolean))];
   const numberedTranscript = numberedTranscriptOf(entries, { unlabeled });
-  const first = await generate(buildFullAnalysisPrompt({ numberedTranscript, mission, tone, length, unlabeled }));
+  // 긴 발언은 브라우저가 고른다(이 대화 발언 길이의 상위 10%). 모델은 그 줄의 요지 위치만 본다.
+  const longLines = computeTimeMetrics(entries, sections).longTurn.lines;
+  const first = await generate(buildFullAnalysisPrompt({ numberedTranscript, mission, tone, length, unlabeled, longLines }));
   let calls = 1;
   const parsed = first.finishReason === "MAX_TOKENS" ? null : tryParse(first.text);
   if (parsed) {
@@ -205,30 +207,22 @@ export async function analyzeConversation({ entries, generate, mission = null, t
   }
   const salvaged = salvageDraftsFromText(first.text);
   if (!salvaged) throw new Error(`모델 응답을 읽지 못했습니다(${first.finishReason || "형식 오류"}).`);
-  onLog?.("응답이 길이 한도에서 끊겨 초안만 살리고, 대화 관찰은 대본을 반으로 나눠 다시 받습니다.", "warn");
-  const half = Math.ceil(entries.length / 2);
-  const ranges = [
-    { from: 1, to: half },
-    { from: half + 1, to: entries.length }
-  ].filter((r) => r.from <= r.to);
-  const parts = [];
-  for (const range of ranges) {
-    calls += 1;
-    try {
-      const res = await generate(buildHabitAnalysisPrompt({ numberedTranscript, mission, unlabeled, range }));
-      const part = tryParse(res.text);
-      if (part) parts.push(part);
-      else onLog?.(`${range.from}–${range.to}번 줄 관찰 응답을 읽지 못했습니다.`, "warn");
-    } catch (err) {
-      onLog?.(`${range.from}–${range.to}번 줄 관찰 실패: ${err.message}`, "warn");
-    }
+  onLog?.("응답이 길이 한도에서 끊겨 초안만 살리고, 돌아보기 관찰은 따로 한 번 더 받습니다.", "warn");
+  calls += 1;
+  let analysisRaw = {};
+  try {
+    const res = await generate(buildHabitAnalysisPrompt({ numberedTranscript, mission, unlabeled, longLines }));
+    analysisRaw = tryParse(res.text) || {};
+    if (!tryParse(res.text)) onLog?.("돌아보기 관찰 응답을 읽지 못했습니다.", "warn");
+  } catch (err) {
+    onLog?.(`돌아보기 관찰 실패: ${err.message}`, "warn");
   }
   return {
     drafts: normalizeDrafts(salvaged.drafts, unlabeled ? ["화자1", "화자2"] : speakers),
     points: [],
-    analysisRaw: mergeAnalysisParts(parts),
+    analysisRaw,
     modelId: first.modelId,
     calls,
-    partial: parts.length < ranges.length
+    partial: Object.keys(analysisRaw).length === 0
   };
 }

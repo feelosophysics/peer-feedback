@@ -1659,3 +1659,32 @@ canvas#waveformCanvas {
 .history-list { margin: 6px 0 0; padding-left: 1.2em; font-size: 0.9rem; color: var(--text-muted); }
 .person-block .refl-block { margin-top: 14px; }
 .person-block .refl-block:first-of-type { margin-top: 10px; }
+
+/* ── 대화 돌아보기 지표 ── */
+.rf-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 0.78rem; color: var(--text-subtle); margin: 0 0 12px; }
+.rf-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.rf-grid-one { grid-template-columns: 1fr; }
+.rf-card { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 10px; padding: 11px 13px; }
+.rf-label { margin: 0; font-size: 0.84rem; color: var(--text-muted); display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.rf-value { margin: 3px 0 0; font-size: 1.3rem; font-weight: 700; color: var(--text); }
+.rf-note { margin: 5px 0 0; font-size: 0.84rem; color: var(--text-muted); line-height: 1.5; }
+.rf-ref { margin: 6px 0 0; font-size: 0.76rem; color: var(--text-subtle); line-height: 1.45; }
+.rf-k { font-size: 0.7rem; font-weight: 600; padding: 1px 7px; border-radius: 6px; cursor: help; }
+.rf-k-event { background: #efeafd; color: #4c35b5; }
+.rf-k-within { background: #e3f4f6; color: #0b6470; }
+.rf-k-mine { background: #fdeee4; color: #9a4012; }
+.rf-k-model { background: var(--warn-soft); color: #92400e; }
+.rf-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; margin: 8px 0 2px; background: var(--border); }
+.rf-bar-me { background: #7f77dd; }
+.rf-bar-other { background: #5dcaa5; }
+.rf-map { margin: 0 0 12px; }
+.rf-track { position: relative; height: 34px; border-radius: 8px; background: var(--surface-alt); border: 1px solid var(--border); overflow: hidden; }
+.rf-seg { position: absolute; top: 7px; height: 20px; border-radius: 3px; background: #d8d5f6; }
+.rf-seg.is-me { background: #8f87e3; }
+.rf-pin { position: absolute; top: 0; width: 3px; height: 34px; margin-left: -1px; background: #d85a30; }
+.rf-pin.is-me { background: #9ca3af; }
+.rf-axis { display: flex; justify-content: space-between; gap: 8px; font-size: 0.74rem; color: var(--text-subtle); margin-top: 4px; }
+.rf-terms { margin-top: 6px; }
+.rf-term { display: grid; grid-template-columns: 1fr 24px 1fr; gap: 6px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 0.86rem; }
+.rf-term-sign { text-align: center; color: var(--text-subtle); }
+.rf-term.is-apart .rf-term-sign { color: #d85a30; font-weight: 700; }

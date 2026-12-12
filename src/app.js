@@ -7,7 +7,6 @@
 import { GEMINI_DEFAULT_BASE_URL, SEGMENT_SECONDS, STORE_HABIT_RECORDS, TRANSCRIBE_CONCURRENCY } from "./constants.js";
 import { estimateCallCount, planSegments, swapSectionLabels } from "./chunking.js";
 import { buildAnalysis, buildObservationRecord, recordsToMarkdown, swapRoles } from "./habits.js";
-import { buildTimelineFromMarks } from "./metrics.js";
 import {
   analyzeConversation,
   assembleTranscript,
@@ -77,6 +76,7 @@ const state = {
   screen: "home",
   tab: "drafts", // 결과 화면 탭: drafts | reflection | transcript
   db: null,
+  records: [], // 내 분석 기록(말 빠르기 비교에 씀)
   provider: "gemini", // gemini | gateway (연결 설정에서 고른 쪽)
   directMode: isHostedHttpsOrigin(), // GitHub Pages 등 프록시 없는 HTTPS 페이지: 공급자 API를 직접 부른다
   localProxyAvailable: false,
@@ -863,6 +863,7 @@ async function analyzeAndShow() {
       const hooks = llmHooks(signal, { phase: "analysis" });
       const res = await analyzeConversation({
         entries,
+        sections: state.transcript.sections || [],
         unlabeled,
         mission: jobMission(),
         tone: el.toneSelect.value,
@@ -904,7 +905,7 @@ async function analyzeAndShow() {
 function showResult({ fresh = false, fillDrafts = fresh } = {}) {
   const res = state.job?.result;
   if (!res || !state.transcript) return;
-  const analysis = buildAnalysis(state.transcript.entries, res.analysisRaw || {});
+  const analysis = buildAnalysis(state.transcript.entries, res.analysisRaw || {}, state.transcript.sections || []);
   // 사용자가 ⇄로 바꾼 역할은 결과에 남겨 둔 값을 쓴다.
   res.roles ||= analysis.roles;
   state.view = { analysis, roles: res.roles };
@@ -949,7 +950,8 @@ function renderReflection() {
     roles,
     myRole: state.myRole,
     partial: state.job.result.partial,
-    timeline: buildTimelineFromMarks(analysis.marks, roles),
+    records: state.records || [],
+    jobId: state.job.id,
     onMyRoleChange: (role) => {
       state.myRole = role;
       saveMyRolePref(role);
@@ -1014,7 +1016,7 @@ async function saveMyObservation() {
     myRole: state.myRole
   });
   try {
-    if (record && state.view.analysis.hasCodes) await saveHabitRecord(state.db, record);
+    if (record && state.view.analysis.hasObservations) await saveHabitRecord(state.db, record);
     else await deleteHabitRecord(state.db, job.id);
     await refreshHistory();
   } catch (err) {
@@ -1024,6 +1026,7 @@ async function saveMyObservation() {
 
 async function refreshHistory() {
   const records = state.db ? await listHabitRecords(state.db) : [];
+  state.records = records;
   renderHistory(el.historyBox, records);
   el.btnExportHabits.disabled = records.length === 0;
   return records;

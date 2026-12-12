@@ -154,15 +154,17 @@ test("every prompt builder splits role/rules (system) from conversation material
   assert.match(refine.user, /함수 분리/);
   assert.match(refine.user, /화자1: 평가자/);
 
-  // 한 번의 호출에 역할·포인트·말하기 관찰·청유형 제안이 함께 들어 있다
-  for (const key of ['"roles"', '"points"', '"topics"', '"lines"', '"examples"', '"suggestions"']) assert.ok(full.system.includes(key), key);
+  // 한 번의 호출에 역할·포인트·돌아보기 관찰이 함께 들어 있고, 모든 줄에 기호를 붙이게 하지 않는다
+  for (const key of ['"roles"', '"points"', '"questions"', '"confusions"', '"paraphrases"', '"vagueRefs"', '"pointFirst"', '"terms"', '"feedbacks"', '"topicStarts"']) {
+    assert.ok(full.system.includes(key), key);
+  }
+  assert.ok(!full.system.includes('"lines"'));
   assert.match(full.system, /물음표가 없어도/);
-  assert.match(full.system, /\?3 근거 요구/);
-  assert.match(full.system, /R 근거 붙임/);
-  assert.match(full.system, /청유형/);
-  assert.match(full.system, /비율이나 개수는 계산하지 않습니다/);
+  assert.match(full.system, /점수·비율을 매기지 않고/);
+  assert.match(full.system, /\[긴 발언\] 없음/);
+  assert.match(buildFullAnalysisPrompt({ numberedTranscript: transcript, longLines: [3, 9] }).system, /\[긴 발언\] 3, 9번 줄/);
   // 초안을 맨 앞에 둔다(잘려도 초안은 살림)
-  assert.ok(full.system.indexOf('"drafts"') < full.system.indexOf('"lines"'));
+  assert.ok(full.system.indexOf('"drafts"') < full.system.indexOf('"questions"'));
 });
 
 test("sanitizeDraftText strips markdown the feedback box cannot render", () => {
@@ -696,10 +698,12 @@ test("one previous line that jumps ahead is the one marked, not every line after
 test("unlabeled transcripts (Chrome speech) ask the model to label every line", () => {
   const plain = buildFullAnalysisPrompt({ numberedTranscript: "[1] 왜요?", unlabeled: true });
   assert.match(plain.system, /화자 표시가 없습니다/);
-  assert.match(plain.system, /모든 줄을 빠짐없이 적고, 줄 번호 바로 뒤에 화자 라벨/);
+  assert.match(plain.system, /모든 줄을 "줄번호 화자라벨" 형식으로 빠짐없이/);
+  assert.match(plain.system, /"lines": \[ "1 화자1"/);
   const labeled = buildFullAnalysisPrompt({ numberedTranscript: "[1] 화자1: 왜요?" });
   assert.match(labeled.system, /다시 추정하거나 줄을 다른 사람 말로 옮기지 않습니다/);
-  assert.doesNotMatch(labeled.system, /모든 줄을 빠짐없이 적고/);
+  assert.doesNotMatch(labeled.system, /빠짐없이 적습니다/);
+  assert.doesNotMatch(labeled.system, /"lines"/);
 });
 
 test("kept recording chunks are grouped per recording and per segment, and named by start time", () => {

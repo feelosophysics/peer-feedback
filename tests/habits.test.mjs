@@ -1,165 +1,204 @@
+// 대화 돌아보기 지표: 시간 지표는 브라우저가 계산하고, 모델 표시는 대본과 대조해 센다.
 import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  aggregateRecords,
   buildAnalysis,
   buildObservationRecord,
-  computeHabitStats,
+  computeTimeMetrics,
+  currentRecords,
+  keptTalkingAfter,
   labelOfRole,
-  parseLineCodes,
+  longestChain,
+  pastRate,
   recordsToMarkdown,
   swapRoles
 } from "../src/habits.js";
 import { analyzeConversation } from "../src/pipeline.js";
-import { normalizeDrafts, salvageDraftsFromText } from "../src/utils.js";
+import { salvageDraftsFromText } from "../src/utils.js";
 
-const ENTRIES = [
-  { speaker: "화자1", text: "README는 어디까지 보셨어요?" },
-  { speaker: "화자2", text: "설치까지만 봤어요" },
-  { speaker: "화자1", text: "그 방식을 고른 이유가 있어요? 다른 방법도 있었을 텐데요" },
-  { speaker: "화자1", text: "배열 대신 맵을 썼다면 어땠을까요" },
-  { speaker: "화자2", text: "테스트가 3초 걸려서 나눴어요. 예를 들어 이름이 비어 있으면 느려져요" },
-  { speaker: "화자2", text: "그 경우는 아직 확인 못 했어요" }
-];
+const T1 = "gemini-transcribe-1";
+const SECTIONS = [{ index: 0, startSec: 0, modelId: T1 }];
+
+// 화자1(평가자)과 화자2가 번갈아 말한 12차례. 5번 줄(화자2)이 가장 길다.
+function timedEntries() {
+  const spec = [
+    ["화자1", 4, "README는 어디까지 보셨어요?"],
+    ["화자2", 6, "설치까지만 봤어요"],
+    ["화자1", 8, "그 방식을 고른 이유가 있어요? 다른 방법도 있었을 텐데 그냥 궁금해서요"],
+    ["화자2", 5, "테스트가 느려서요"],
+    ["화자2", 0, ""],
+    ["화자1", 6, "왜 테스트가 느렸어요?"],
+    ["화자2", 60, "캐시 레이어를 먼저 붙이고 나서 조회를 줄였는데 그거 먼저 하면 테스트가 삼초 넘게 걸려서 결국 나눴어요"],
+    ["화자1", 3, "그 두 번째 거요?"],
+    ["화자2", 7, "저장해 두는 거요, 조회 결과를 저장해요"],
+    ["화자1", 5, "그러니까 저장해 두는 걸 먼저 했다는 거죠?"],
+    ["화자2", 4, "네 맞아요"],
+    ["화자1", 9, "다음엔 테스트부터 붙여 보면 어때요? 아까 삼초 걸린 장면처럼요"],
+    ["화자2", 3, "좋아요 해 볼게요"]
+  ].filter(([, d]) => d > 0);
+  let t = 0;
+  return spec.map(([speaker, dur, text]) => {
+    const e = { speaker, text, start: t, end: t + dur, section: 0 };
+    t += dur + 1;
+    return e;
+  });
+}
 
 const RAW = {
   roles: [
     { speaker: "화자1", role: "평가자", line: 1, quote: "README는 어디까지 보셨어요" },
-    { speaker: "화자2", role: "피평가자", line: 5, quote: "테스트가 3초 걸려서 나눴어요" }
+    { speaker: "화자2", role: "피평가자", line: 6, quote: "캐시 레이어를 먼저 붙이고" }
   ],
-  topics: [{ from: 1, to: 5, relation: "미션 관련" }, { from: 6, to: 6, relation: "잡담" }],
-  lines: ["1 ?0 S", "3 ?3^", "4 ?4", "5 R E", "6 L", "99 ?1", "2 X Z"],
-  examples: [
-    { code: "R", line: 5, quote: "테스트가 3초 걸려서 나눴어요" },
-    { code: "R", line: 1, quote: "README는 어디까지 보셨어요" }, // 그 줄에 R이 없어 버림
-    { code: "?", line: 3, quote: "그 방식을 고른 이유가 있어요" },
-    { code: "L", line: 6, quote: "대본에 없는 말" } // 대본에 없어 버림
+  questions: [
+    { line: 1, quote: "README는 어디까지 보셨어요", answered: true, followUpOf: null },
+    { line: 3, quote: "그 방식을 고른 이유가 있어요", answered: true, followUpOf: null },
+    { line: 5, quote: "왜 테스트가 느렸어요", answered: true, followUpOf: 3 },
+    { line: 7, quote: "그 두 번째 거요", answered: true, followUpOf: 5 },
+    { line: 9, quote: "없는 인용이에요 대본에 없음", answered: false, followUpOf: null }
   ],
-  suggestions: [
-    { speaker: "화자1", text: "다음엔 질문을 하나씩 나눠 물어보면 어떨까요?", line: 3, quote: "그 방식을 고른 이유가 있어요" },
-    { speaker: "화자2", text: "한계를 먼저 말해 보면 어떨까요?", quote: "없는 인용" }
+  topicStarts: [{ line: 1, title: "README" }, { line: 11, title: "다음 할 일" }, { line: 99, title: "범위 밖" }],
+  confusions: [{ line: 7, quote: "그 두 번째 거요" }],
+  paraphrases: [{ line: 9, quote: "그러니까 저장해 두는 걸 먼저 했다는 거죠" }],
+  vagueRefs: [{ line: 6, quote: "그거 먼저 하면" }],
+  pointFirst: [{ line: 6, first: false }, { line: 2, first: true }],
+  terms: [
+    { target: "캐시", names: [{ line: 6, name: "캐시 레이어" }, { line: 9, name: "저장해 두는 걸" }], sharedFrom: null },
+    { target: "혼자만", names: [{ line: 6, name: "캐시 레이어" }], sharedFrom: null }
+  ],
+  feedbacks: [
+    { line: 11, quote: "다음엔 테스트부터 붙여 보면 어때요", grounded: true, nextAction: true },
+    { line: 3, quote: "그냥 궁금해서요", grounded: false, nextAction: false }
   ]
 };
 
-test("parseLineCodes reads question depth, follow-ups, behaviors and labels, ignoring bad lines and unknown codes", () => {
-  const marks = parseLineCodes(["1 ?3 R", "2 ^", "3 화자2 ?", "4 xE", "abc", "9 ?2"], 4);
-  assert.deepEqual(marks[0], { question: "3", followUp: false, behaviors: ["R"], speaker: "" });
-  assert.deepEqual(marks[1], { question: "0", followUp: true, behaviors: [], speaker: "" }); // 꼬리질문은 질문
-  assert.deepEqual(marks[2], { question: "0", followUp: false, behaviors: [], speaker: "화자2" });
-  assert.deepEqual(marks[3].behaviors, ["X", "E"]);
+test("time metrics come only from transcribe-1 sections; long turns are this conversation's top 10%", () => {
+  const entries = timedEntries();
+  const t = computeTimeMetrics(entries, SECTIONS);
+  assert.equal(t.basis, "time");
+  assert.deepEqual(t.longTurn.lines, [6]);
+  assert.equal(t.longTurn.longest.speaker, "화자2");
+  assert.ok(t.bySpeaker.화자2.talk > t.bySpeaker.화자1.talk);
+  assert.ok(Number.isFinite(t.bySpeaker.화자2.rate));
+
+  // 일반 모델이 받아적은 구간은 시각이 짐작이라 글자 수로 대신 잰다(말 빠르기는 비움).
+  const guessed = computeTimeMetrics(entries, [{ index: 0, startSec: 0, modelId: "gemini-3.8-flash" }]);
+  assert.equal(guessed.basis, "chars");
+  assert.equal(guessed.bySpeaker.화자1.rate, null);
+  assert.deepEqual(guessed.longTurn.lines, [6]);
+
+  // 발언이 적으면 긴 발언을 고르지 않는다.
+  assert.deepEqual(computeTimeMetrics(entries.slice(0, 4), SECTIONS).longTurn.lines, []);
 });
 
-test("buildAnalysis counts in the browser, verifies quotes against the transcript, and keeps suggestions per speaker", () => {
-  const a = buildAnalysis(ENTRIES, RAW);
+test("keptTalkingAfter: more words after the question's sentence means the asker kept talking", () => {
+  assert.equal(keptTalkingAfter("그 방식을 고른 이유가 있어요? 다른 방법도 있었을 텐데", "그 방식을 고른 이유가 있어요"), true);
+  assert.equal(keptTalkingAfter("README는 어디까지 보셨어요?", "README는 어디까지 보셨어요"), false);
+  assert.equal(keptTalkingAfter("왜  테스트가 느렸어요?", "왜 테스트가 느렸어요"), false);
+});
+
+test("longestChain follows followUpOf back through earlier questions", () => {
+  const chain = longestChain([
+    { line: 1, followUpOf: null },
+    { line: 3, followUpOf: null },
+    { line: 5, followUpOf: 3 },
+    { line: 7, followUpOf: 5 },
+    { line: 9, followUpOf: 9 }
+  ]);
+  assert.deepEqual(chain.map((q) => q.line), [3, 5, 7]);
+});
+
+test("buildAnalysis checks quotes against the transcript and counts per person", () => {
+  const a = buildAnalysis(timedEntries(), RAW, SECTIONS);
+  assert.equal(a.hasObservations, true);
+  assert.equal(a.questions.length, 4); // 대본에 없는 인용은 버림
+  const me = a.per.화자1;
+  assert.equal(me.questions, 4);
+  assert.equal(me.answered, 4);
+  assert.equal(me.keptTalking, 1);
+  assert.deepEqual(me.chain.map((q) => q.line), [3, 5, 7]);
+  assert.equal(me.topicStarts, 2);
+  assert.equal(me.feedbacks, 2);
+  assert.equal(me.grounded, 1);
+  assert.equal(me.nextAction, 1);
+  // 6번 줄(화자2의 긴 발언) 바로 다음에 화자1이 되물었다.
+  assert.equal(a.confusions[0].afterLong, true);
+  assert.equal(a.per.화자2.partnerConfusionsAfterMyLong, 1);
+  assert.equal(a.per.화자2.pointChecked, 1);
+  assert.equal(a.per.화자2.pointFirst, 0);
+  assert.equal(a.per.화자2.vagueRefs.length, 1);
+  assert.equal(a.per.화자1.paraphrases, 1);
+  // 두 사람이 다르게 부른 용어만 남는다.
+  assert.equal(a.terms.length, 1);
+  assert.equal(a.terms[0].shared, false);
+  assert.deepEqual(a.terms[0].names.map((n) => n.speaker), ["화자2", "화자1"]);
+  assert.equal(a.roles.화자1.role, "평가자");
+});
+
+test("without model observations only browser metrics remain; roles fall back to whoever asks more", () => {
+  const a = buildAnalysis(timedEntries(), {}, SECTIONS);
+  assert.equal(a.hasObservations, false);
+  assert.equal(a.questions.length, 0);
+  assert.deepEqual(a.time.longTurn.lines, [6]);
+  assert.equal(labelOfRole(a.roles, "평가자"), "화자1");
+  assert.equal(swapRoles(a.roles).화자1.role, "피평가자");
+});
+
+test("unlabeled transcripts take speakers from the model's line labels", () => {
+  const entries = [{ text: "왜요?" }, { text: "그냥요" }];
+  const a = buildAnalysis(entries, { lines: ["1 화자1", "2 화자 2"] }, []);
   assert.deepEqual(a.speakers, ["화자1", "화자2"]);
-  const s1 = a.stats.bySpeaker.화자1;
-  assert.equal(s1.questions, 3);
-  assert.equal(s1.turns, 2);
-  assert.equal(s1.questionTurns, 2);
-  assert.equal(s1.stackedTurns, 1); // 3·4번 줄: 한 차례에 질문 둘
-  assert.equal(s1.followUps, 1);
-  assert.deepEqual([s1.depth["3"], s1.depth["4"], s1.depth["0"]], [1, 1, 1]);
-  assert.equal(s1.behaviors.S, 1);
-  const s2 = a.stats.bySpeaker.화자2;
-  assert.deepEqual([s2.behaviors.R, s2.behaviors.E, s2.behaviors.L, s2.behaviors.X], [1, 1, 1, 1]);
-  assert.equal(s2.questions, 0);
-  // 내용의 양은 공백을 뺀 글자 수
-  assert.equal(a.stats.totalChars, ENTRIES.reduce((n, e) => n + e.text.replace(/\s+/g, "").length, 0));
-  assert.ok(a.stats.relationShare["미션 관련"] > a.stats.relationShare["잡담"]);
-
-  assert.deepEqual(a.examples.map((x) => [x.code, x.speaker, x.line]), [["R", "화자2", 5], ["Q3", "화자1", 3]]);
-  assert.equal(a.suggestions.length, 2);
-  assert.equal(a.suggestions[0].line, 3);
-  assert.equal(a.suggestions[1].quote, ""); // 인용이 대본에 없으면 인용만 비움
-  assert.equal(a.roles.화자1.role, "평가자");
-  assert.equal(a.roles.화자2.line, 5);
-  assert.equal(a.hasCodes, true);
 });
 
-test("roles fall back to 'whoever asks more is the reviewer', and ⇄ only swaps the labels", () => {
-  const a = buildAnalysis(ENTRIES, { ...RAW, roles: [{ speaker: "화자1", role: "피평가자" }, { speaker: "화자2", role: "피평가자" }] });
-  assert.equal(a.roles.화자1.role, "평가자");
-  assert.equal(a.roles.화자2.role, "피평가자");
+test("observation records keep only my numbers; old-format records are left out of comparisons", () => {
+  const a = buildAnalysis(timedEntries(), RAW, SECTIONS);
+  const rec = buildObservationRecord({ id: "c1", date: Date.UTC(2026, 11, 12), mission: "M1", analysis: a, myRole: "평가자" });
+  assert.equal(rec.v, 2);
+  assert.equal(rec.questions, 4);
+  assert.equal(rec.paraphrasesByPartner, 0);
+  assert.ok(!JSON.stringify(rec).includes("캐시 레이어")); // 상대 발언은 남기지 않음
 
-  const swapped = swapRoles(a.roles);
-  assert.equal(swapped.화자1.role, "피평가자");
-  assert.equal(labelOfRole(swapped, "평가자"), "화자2");
-  // 초안은 화자 기준이라 역할을 바꿔도 내용·방향이 그대로다.
-  const drafts = normalizeDrafts([{ from: "화자1", to: "화자2", text: "A" }, { from: "Speaker 2", to: "화자1", text: "B" }], ["화자1", "화자2"]);
-  assert.deepEqual(drafts.map((d) => [d.from, d.to, d.text]), [["화자1", "화자2", "A"], ["화자2", "화자1", "B"]]);
+  const old = { id: "o1", date: 1, role: "평가자", questions: 3 };
+  const records = [old, rec, { ...rec, id: "c0", date: rec.date - 86400000, rate: 4 }, { ...rec, id: "c-1", date: rec.date - 2 * 86400000, rate: 5 }];
+  assert.equal(currentRecords(records).length, 3);
+  assert.deepEqual(pastRate(records, "c1"), { mean: 4.5, count: 2 });
+  const md = recordsToMarkdown(records, { now: Date.UTC(2026, 11, 13) });
+  assert.match(md, /대화 3번/);
+  assert.match(md, /이전 방식으로 분석한 대화 1번/);
+  assert.match(md, /답을 받은 질문 4\/4/);
+  assert.ok(md.indexOf("2026-12-12") < md.indexOf("2026-12-11")); // 최근이 위
 });
 
-test("computeHabitStats leaves unknown speakers out of the per-person counts", () => {
-  const stats = computeHabitStats([{ speaker: "불명", chars: 5, question: "1", followUp: false, behaviors: [], relation: null }], ["화자1"]);
-  assert.equal(stats.bySpeaker.화자1.lines, 0);
-  assert.equal(stats.totalChars, 5);
-});
-
-test("an observation record keeps only my counts, at most two of my quotes, and my suggestions", () => {
-  const a = buildAnalysis(ENTRIES, RAW);
-  const mine = buildObservationRecord({ id: "c1", date: Date.UTC(2026, 11, 10), mission: "M1 캐시", analysis: a, myRole: "평가자" });
-  assert.equal(mine.role, "평가자");
-  assert.equal(mine.questions, 3);
-  assert.deepEqual(mine.depth, { 0: 1, 3: 1, 4: 1 });
-  assert.deepEqual(mine.behaviors, { S: 1 });
-  assert.deepEqual(mine.quotes, [{ code: "Q3", text: "그 방식을 고른 이유가 있어요" }]);
-  assert.deepEqual(mine.suggestions, ["다음엔 질문을 하나씩 나눠 물어보면 어떨까요?"]);
-  const json = JSON.stringify(mine);
-  assert.doesNotMatch(json, /설치까지만|테스트가 3초/); // 상대 발언은 남기지 않는다
-
-  const other = buildObservationRecord({ id: "c2", date: Date.UTC(2026, 11, 11), analysis: a, myRole: "피평가자" });
-  const agg = aggregateRecords([mine, other]);
-  assert.equal(agg.count, 2);
-  assert.deepEqual(agg.byRole, { 평가자: 1, 피평가자: 1 });
-  assert.deepEqual(agg.behaviors.R, { conversations: 1, total: 1 });
-  assert.equal(agg.stackedConversations, 1);
-
-  const md = recordsToMarkdown([mine, other], { now: Date.UTC(2026, 11, 11, 12) });
-  assert.match(md, /^# 내 대화 습관 기록/);
-  assert.match(md, /분석한 대화 2번 \(평가자 1번, 피평가자 1번\)/);
-  assert.match(md, /\| 근거 붙임 \| 2번 중 1번 \| 1 \|/);
-  assert.match(md, /\| 질문: 근거 요구 \| 2번 중 1번 \| 1 \|/);
-  assert.ok(md.indexOf("## 누적 요약") < md.indexOf("## 대화별 기록"));
-  assert.ok(md.indexOf("2026-12-11") < md.indexOf("### 2026-12-10")); // 최근 대화가 위
-  assert.match(md, /- 내 말 \(근거 요구\): “그 방식을 고른 이유가 있어요”/);
-});
-
-test("analyzeConversation: one call normally; on MAX_TOKENS it keeps the drafts and splits only the analysis", async () => {
+test("analyzeConversation tells the model the long lines; on MAX_TOKENS it keeps the drafts and asks once more", async () => {
+  const entries = timedEntries();
   const full = {
     drafts: [{ from: "화자1", to: "화자2", text: "고마워요" }, { from: "화자2", to: "화자1", text: "좋은 질문이었어요" }],
-    points: [{ speaker: "화자2", topic: "분리", kind: "설명", quote: "테스트가 3초", summary: "이유" }],
+    points: [{ speaker: "화자2", topic: "분리", kind: "설명", quote: "테스트가 느려서요", summary: "이유" }],
     ...RAW
   };
   const prompts = [];
   const one = await analyzeConversation({
-    entries: ENTRIES,
+    entries,
+    sections: SECTIONS,
     generate: async (p) => (prompts.push(p), { text: JSON.stringify(full), modelId: "m1", finishReason: "STOP" })
   });
   assert.equal(one.calls, 1);
   assert.equal(one.partial, false);
-  assert.equal(one.drafts[1].text, "좋은 질문이었어요");
   assert.equal(one.points.length, 1);
-  assert.match(prompts[0].user, /\[1\] 화자1: README는 어디까지 보셨어요\?/);
+  assert.match(prompts[0].system, /\[긴 발언\] 6번 줄/);
 
-  // 잘린 응답: 초안 JSON은 앞에 있어서 살린다.
   const cut = '{"drafts": [{"from": "화자1", "to": "화자2", "text": "첫 줄\\n둘째 줄"}, {"from": "화자2", "to": "화자1", "text": "고마워요"}], "roles": [{"speaker": "화자1", "ro';
   assert.equal(salvageDraftsFromText(cut).drafts[0].text, "첫 줄\n둘째 줄");
-  const ranges = [];
+  let n = 0;
   const split = await analyzeConversation({
-    entries: ENTRIES,
-    generate: async (p) => {
-      if (!ranges.length && !/번 줄만/.test(p.system + p.user)) {
-        ranges.push("full");
-        return { text: cut, modelId: "m1", finishReason: "MAX_TOKENS" };
-      }
-      ranges.push("part");
-      return { text: JSON.stringify({ lines: ranges.length === 2 ? ["1 ?0"] : ["5 R"] }), modelId: "m2", finishReason: "STOP" };
-    }
+    entries,
+    sections: SECTIONS,
+    generate: async () =>
+      ++n === 1 ? { text: cut, modelId: "m1", finishReason: "MAX_TOKENS" } : { text: JSON.stringify({ questions: RAW.questions }), modelId: "m2", finishReason: "STOP" }
   });
-  assert.equal(split.calls, 3);
+  assert.equal(split.calls, 2);
   assert.equal(split.partial, false);
   assert.deepEqual(split.drafts.map((d) => d.text), ["첫 줄\n둘째 줄", "고마워요"]);
-  assert.deepEqual(split.analysisRaw.lines, ["1 ?0", "5 R"]);
+  assert.equal(split.analysisRaw.questions.length, 5);
   assert.deepEqual(split.points, []);
 });

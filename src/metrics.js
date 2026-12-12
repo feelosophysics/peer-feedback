@@ -73,24 +73,6 @@ export function buildTimeline(utterances = []) {
   return { basis: "order", segments, durationSec: 0, startSec: null };
 }
 
-/**
- * 분석 표시(habits.js buildLineMarks)를 대화 지도용 띠 조각으로 바꾼다. 시각은 모델이 짐작한 값이라 쓰지 않고,
- * 가로축은 발언 순서·내용의 양(글자 수)에 비례한다. roles: { 화자1: { role } } — 줄의 화자를 역할 이름으로 그린다.
- */
-export function buildTimelineFromMarks(marks = [], roles = {}) {
-  return buildTimeline(
-    marks.map((m) => ({
-      speaker: roles[m.speaker]?.role || "불명",
-      isQuestion: m.question !== null,
-      followUp: m.followUp,
-      relation: m.relation,
-      chars: m.chars,
-      t: null,
-      firstLine: m.line
-    }))
-  );
-}
-
 export function formatSeconds(sec) {
   if (!Number.isFinite(sec)) return "";
   const s = Math.max(0, Math.round(sec));
