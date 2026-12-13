@@ -1,7 +1,8 @@
 // 키 연결 창 동작: 폰 QR을 웹캠으로 읽거나 붙여넣은 키를 이 탭에만 넣고, 끝내기·미사용·최대 보관 시간 초과 때 지운다.
 // 여러 사람이 쓰는 PC라 붙여넣은 키도 QR 키와 같은 규칙(qr-key.js)으로 보관한다. 앱 쪽 처리는 app.js가 맡는다(onApply / onEnd).
 import { GEMINI_DEFAULT_BASE_URL } from "./constants.js";
-import { parseKeyQrPayload } from "./qr-key.js";
+import { extractApiKey, parseKeyQrPayload } from "./qr-key.js";
+import { checkGeminiKey } from "./provider-gemini.js";
 import { isGeminiBaseUrl } from "./utils.js";
 
 const SCAN_INTERVAL_MS = 250;
@@ -130,7 +131,7 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
           }
           if (parsed) {
             stopScan();
-            apply(parsed);
+            connect(parsed);
             return;
           }
         }
@@ -169,13 +170,13 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
 
   function apply(parsed, { restored = false } = {}) {
     const rec = restored ? parsed : session.save(parsed);
-    // isActive()가 참이 된 뒤에 알린다(앱이 받자마자 연결 상태를 다시 그린다).
+    // isActive()(= tickTimer)가 참이 된 뒤에 알린다(앱이 받자마자 연결 상태를 다시 그린다).
+    clearInterval(tickTimer);
+    tickTimer = setInterval(tick, TICK_MS);
     renderActive(rec);
     onApply(rec, { restored });
     setStatus("");
     onLog?.(restored ? "이 탭에 보관 중인 키를 불러왔습니다." : "키를 받았습니다 (이 탭에만 보관).", "ok");
-    clearInterval(tickTimer);
-    tickTimer = setInterval(tick, TICK_MS);
   }
 
   /** reason: "user" | "expired" | "purge" */
@@ -195,16 +196,45 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
     onLog?.(msg, "ok");
   }
 
-  /** 붙여넣은 키를 QR 키와 같은 규칙으로 이 탭에 보관한다. 형식이 이상하면 false */
-  function applyManual(apiKey) {
-    const key = String(apiKey || "").trim();
-    if (!key || /\s/.test(key)) {
-      setStatus("키 형식이 이상해요. 공백 없이 키만 붙여넣어 주세요.", "warn");
+  let checking = false;
+
+  /** 받은 키를 Google에 한 번 확인한 뒤 보관한다. 거절된 키는 넣지 않고, 확인을 못 했으면 넣되 알린다. */
+  async function connect(parsed) {
+    if (checking) return false;
+    checking = true;
+    el.btnApplyKey.disabled = true;
+    setStatus("키를 확인하고 있어요…");
+    try {
+      const result = await checkGeminiKey({ apiKey: parsed.apiKey });
+      if (result === "invalid") {
+        setStatus("Google이 이 키를 받지 않았어요. AI Studio에서 키를 다시 복사해 주세요.", "warn");
+        return false;
+      }
+      apply(parsed);
+      if (result === "unknown") {
+        setStatus("인터넷이나 Google 서버 문제로 키가 맞는지 확인하지 못했어요. 일단 연결해 두고, 틀리면 정리할 때 알려 드려요.", "warn");
+      }
+      return true;
+    } finally {
+      checking = false;
+      el.btnApplyKey.disabled = false;
+    }
+  }
+
+  /** 붙여넣은 글에서 키만 꺼내 확인한 뒤 QR 키와 같은 규칙으로 이 탭에 보관한다. 연결되면 true */
+  async function applyManual(text) {
+    const { key, hint } = extractApiKey(text);
+    if (!key) {
+      const msg = hint === "short"
+        ? "키 일부가 빠진 것 같아요. 키 전체(39자)를 다시 복사해 주세요."
+        : hint === "space"
+          ? "키 말고 다른 글이 섞였어요. 키만 다시 복사해 주세요."
+          : "키를 붙여넣어 주세요.";
+      setStatus(msg, "warn");
       return false;
     }
     stopScan();
-    apply({ baseUrl: GEMINI_DEFAULT_BASE_URL, apiKey: key });
-    return true;
+    return connect({ baseUrl: GEMINI_DEFAULT_BASE_URL, apiKey: key });
   }
 
   function isActive() {

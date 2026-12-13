@@ -31,6 +31,28 @@ export function parseKeyQrPayload(text) {
   return { baseUrl, apiKey };
 }
 
+const GEMINI_KEY_RE = /AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/;
+
+/**
+ * 붙여넣은 글에서 키만 꺼낸다. 드래그를 넓게 잡아 따옴표·`KEY=`·앞뒤 문장이 섞여도 Gemini 키 모양(AIza + 35자)을 찾는다.
+ * 그 모양이 없으면 앞뒤 따옴표·이름표만 벗긴 한 덩어리를 돌려준다(키 형식이 바뀌어도 막지 않고 서버 확인에 맡김).
+ * 돌려줌: { key, hint } · hint: "" | "short"(AIza로 시작하는데 짧음) | "space"(공백이 섞임) · key가 ""면 쓸 수 없음
+ */
+export function extractApiKey(text) {
+  const raw = String(text || "");
+  const found = raw.match(GEMINI_KEY_RE);
+  if (found) return { key: found[0], hint: "" };
+  const cleaned = raw
+    .trim()
+    .replace(/^[A-Za-z_]*(?:api[_-]?key|key)\s*[:=]\s*/i, "")
+    .replace(/^["'`“”‘’]+|["'`“”‘’,;]+$/g, "")
+    .trim();
+  if (!cleaned) return { key: "", hint: "" };
+  if (/\s/.test(cleaned)) return { key: "", hint: "space" };
+  if (/^AIza/.test(cleaned) && cleaned.length < 39) return { key: "", hint: "short" };
+  return { key: cleaned, hint: "" };
+}
+
 /**
  * QR 키 보관함. storage에는 sessionStorage를 넘긴다(테스트에서는 가짜 저장소).
  * 기록 형식: { baseUrl, apiKey, receivedAt, lastUsedAt }

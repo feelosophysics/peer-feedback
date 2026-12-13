@@ -188,6 +188,29 @@ export async function listGeminiModels({ apiKey, fetchImpl = fetch }) {
   return pickGeminiModels(data.models || []);
 }
 
+/**
+ * 키를 연결하는 순간 모델 목록을 한 번 물어 키가 맞는지 본다(틀린 키를 녹음 뒤에야 알지 않도록).
+ * 이 조회는 키가 있는지만 본다: 통과해도 생성 호출 권한·한도까지 보장하지는 않는다(Gemini 문제 해결 문서).
+ * "ok" | "invalid"(Google이 키를 거절) | "unknown"(인터넷·서버 문제로 판단 못 함)
+ */
+export async function checkGeminiKey({ apiKey, fetchImpl = fetch, timeoutMs = 8000 }) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(`${GEMINI_API_ROOT}/models?pageSize=1`, {
+      headers: { "x-goog-api-key": apiKey },
+      signal: ctrl.signal
+    });
+    if (res.ok) return "ok";
+    // 400(API_KEY_INVALID)·401·403은 이 키로는 쓸 수 없다는 뜻. 429·5xx는 키 문제가 아니다.
+    return [400, 401, 403].includes(res.status) ? "invalid" : "unknown";
+  } catch {
+    return "unknown";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function geminiGenerate({ apiKey, model, body, signal, fetchImpl = fetch }) {
   const res = await fetchImpl(`${GEMINI_API_ROOT}/models/${encodeURIComponent(model)}:generateContent`, {
     method: "POST",

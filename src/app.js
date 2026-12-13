@@ -1094,8 +1094,8 @@ function bindEvents() {
     el.keyPasteBox.classList.remove("hidden");
     el.apiKeyInput.focus();
   });
-  const applyPasted = () => {
-    if (qrKey.applyManual(el.apiKeyInput.value)) el.apiKeyInput.value = "";
+  const applyPasted = async () => {
+    if (await qrKey.applyManual(el.apiKeyInput.value)) el.apiKeyInput.value = "";
   };
   el.btnApplyKey.addEventListener("click", applyPasted);
   el.apiKeyInput.addEventListener("keydown", (e) => {
