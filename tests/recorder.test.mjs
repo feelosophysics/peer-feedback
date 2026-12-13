@@ -92,3 +92,13 @@ test("a segment closed while recording is handed over after its last chunk is sa
   assert.equal(handed.length, 1);
   mock.timers.reset();
 });
+
+test("segment boundary note reports how late a boundary was and whether the tab was hidden", async () => {
+  const { segmentBoundaryNote } = await import("../src/recorder.js");
+  const onTime = segmentBoundaryNote({ kind: "start", index: 1, plannedSec: 780, actualSec: 781 });
+  assert.equal(onTime.text, "녹음 조각 2 시작 (13:01부터 · 예정보다 1초 늦음 · 탭 보임)");
+  assert.equal(onTime.level, "info");
+  const late = segmentBoundaryNote({ kind: "close", index: 0, plannedSec: 810, actualSec: 860, lengthSec: 860, hidden: true });
+  assert.equal(late.text, "녹음 조각 1 닫음 (길이 14:20 · 예정보다 50초 늦음 · 탭 가려짐)");
+  assert.equal(late.level, "warn");
+});

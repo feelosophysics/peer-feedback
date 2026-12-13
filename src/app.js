@@ -40,6 +40,7 @@ import { createRecorder } from "./recorder.js";
 import { createQrKeySession } from "./qr-key.js";
 import { createQrKeyController } from "./qr-key-ui.js";
 import { createDataLease } from "./data-lease.js";
+import { createTabAlert } from "./tab-alert.js";
 import { renderReflectionView, renderSegmentList, renderTranscriptView } from "./reflection-view.js";
 import {
   addAuditLog,
@@ -88,6 +89,8 @@ const state = {
 const log = (msg, level) => addAuditLog(el, msg, level);
 const store = createRecordingStore({ getDb: () => state.db });
 const lease = createDataLease({ storage: window.localStorage });
+// 다른 탭에서 기다리는 사람에게 완료·멈춤을 탭 제목과 아이콘으로 알린다.
+const tabAlert = createTabAlert({ doc: document, iconLink: document.getElementById("appIcon") });
 
 // ── 미션 ──
 /** 처음 화면에서 고른 미션(범용 용어·범위). 고르지 않았으면 null. */
@@ -618,6 +621,7 @@ async function processJob({ allowMissing = false } = {}) {
   const segments = (await store.loadSegments(job.recId)).map((s) => ({ index: s.segment, startSec: s.startSec, blob: s.blob }));
   if (segments.length === 0) {
     showError(el, "이 브라우저에서 녹음을 찾지 못했어요. 이미 지워졌을 수 있어요.");
+    tabAlert.notify("attention");
     return;
   }
   // 녹음을 끝낸 뒤에야 생긴 조각(마지막 조각)과 끊긴 조각도 받아적도록 보관함의 조각 목록과 맞춘다.
@@ -690,6 +694,7 @@ async function processJob({ allowMissing = false } = {}) {
     setAnalysisStep("빠진 조각이 있어 멈췄어요", "is-failed");
     if (done === 0) showError(el, "녹음을 받아적지 못했어요. 녹음은 이 브라우저에 그대로 있으니 잠시 뒤 다시 시도할 수 있어요.");
     showProcessActions({ retryFailed: true, continuePartial: done > 0 });
+    tabAlert.notify("attention");
     await showCurrentRecordingDownload(true);
     renderTiming({ showOnProcess: true });
     return;
@@ -737,6 +742,7 @@ async function analyzeAndShow() {
       }
       persistJob();
       showResult({ fresh: true });
+      tabAlert.notify("done");
     });
   } catch (err) {
     noteKeyProblem(err);
@@ -748,6 +754,7 @@ async function analyzeAndShow() {
       persistJob();
     }
     showProcessActions({ retryAnalysis: true, webLlm: true });
+    tabAlert.notify("attention");
     renderTiming({ showOnProcess: true });
   }
 }
@@ -917,10 +924,12 @@ async function regenerateDrafts() {
     updateCharCount(el.draftTextareaB, el.draftCountB);
     persistJob();
     log(`요청대로 초안을 다시 썼어요 (${modelId})`, "ok");
+    tabAlert.notify("redone");
   } catch (err) {
     noteKeyProblem(err);
     showError(el, `초안을 다시 쓰지 못했어요:\n${err.message}`);
     log(`초안 다시 쓰기 실패: ${err.message}`, "err");
+    tabAlert.notify("attention");
   } finally {
     state.busy = null;
     el.btnRegenerateDrafts.disabled = false;

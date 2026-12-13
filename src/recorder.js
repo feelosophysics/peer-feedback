@@ -7,7 +7,23 @@ import { CHUNK_TIMESLICE_MS, SEGMENT_OVERLAP_SECONDS, SEGMENT_SECONDS } from "./
 import { createMediaRecorderForStream, getSupportedMimeType } from "./audio.js";
 import { createSpeechController } from "./speech.js";
 import { drawIdleWaveform, startWaveform } from "./ui.js";
-import { generateId } from "./utils.js";
+import { formatMMSS, generateId } from "./utils.js";
+
+// 조각 경계가 예정보다 이만큼 늦으면 경고로 남긴다(1초 타이머라 1–2초는 늘 생긴다).
+const BOUNDARY_LATE_WARN_SEC = 5;
+
+/**
+ * 조각 경계(시작·닫힘)가 예정보다 얼마나 늦었는지 로그 한 줄로 만든다.
+ * 가려진 탭에서 Chrome이 타이머를 늦추면 조각이 길어져 받아적기 상한(15분)에 닿을 수 있어, 그 여부를 실측하려고 남긴다.
+ */
+export function segmentBoundaryNote({ kind, index, plannedSec, actualSec, lengthSec = null, hidden = false }) {
+  const late = Math.max(0, Math.round(actualSec - plannedSec));
+  const parts = [kind === "start" ? `녹음 조각 ${index + 1} 시작 (${formatMMSS(actualSec)}부터` : `녹음 조각 ${index + 1} 닫음 (길이 ${formatMMSS(lengthSec)}`];
+  parts.push(`예정보다 ${late}초 늦음`, hidden ? "탭 가려짐)" : "탭 보임)");
+  return { text: parts.join(" · "), level: late >= BOUNDARY_LATE_WARN_SEC ? "warn" : "info" };
+}
+
+const tabHidden = () => globalThis.document?.visibilityState === "hidden";
 
 export function createRecorder({
   store,
@@ -90,7 +106,12 @@ export function createRecorder({
     };
     recorder.start(CHUNK_TIMESLICE_MS);
     if (status === "paused") recorder.pause();
-    onLog?.(index === 0 ? `녹음 시작 (${s.mime})` : `녹음 조각 ${index + 1} 시작 (${Math.round(seg.startSec / 60)}분부터)`, "info");
+    if (index === 0) {
+      onLog?.(`녹음 시작 (${s.mime})`, "info");
+    } else {
+      const note = segmentBoundaryNote({ kind: "start", index, plannedSec: index * segmentSec - overlapSec, actualSec: seg.startSec, hidden: tabHidden() });
+      onLog?.(note.text, note.level);
+    }
   }
 
   function stopRecorder(rec) {
@@ -117,6 +138,15 @@ export function createRecorder({
   // 녹음 중에 제 길이를 채운 조각을 닫는다. 마지막 저장 단위까지 저장된 뒤, 아직 같은 녹음 중이면 조각 파일을 넘긴다.
   // (녹음을 끝내며 닫히는 조각은 넘기지 않는다: 녹음 뒤 받아적기가 보관함에서 읽는다.)
   function closeSegmentEarly(s, seg) {
+    const note = segmentBoundaryNote({
+      kind: "close",
+      index: seg.index,
+      plannedSec: (seg.index + 1) * segmentSec,
+      actualSec: elapsedSec,
+      lengthSec: elapsedSec - seg.startSec,
+      hidden: tabHidden()
+    });
+    onLog?.(note.text, note.level);
     stopRecorder(seg.recorder)
       .then(() => s.saveChain)
       .then(() => {
