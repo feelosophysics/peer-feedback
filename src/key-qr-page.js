@@ -1,25 +1,21 @@
 // 폰용 키 QR 페이지(key-qr.html). 키는 이 페이지 안에서만 QR로 바뀌고 어디로도 전송되지 않는다.
+// 앱은 Gemini 키만 받으므로 주소는 Gemini로 고정한다.
+import { GEMINI_DEFAULT_BASE_URL } from "./constants.js";
 import { buildKeyQrPayload } from "./qr-key.js";
 
 const QR_SHOW_MS = 2 * 60 * 1000; // QR은 2분만 보여 주고 지운다
 
 const $ = (id) => document.getElementById(id);
-const providerSelect = $("providerSelect");
-const customBaseInput = $("customBaseInput");
 const keyInput = $("keyInput");
 const formError = $("formError");
 const formWrap = $("formWrap");
 const qrWrap = $("qrWrap");
 const qrCanvas = $("qrCanvas");
 const qrTimer = $("qrTimer");
+const qrBar = $("qrBar");
 
 let hideAt = 0;
 let timer = null;
-
-function baseUrl() {
-  if (providerSelect.value !== "custom") return providerSelect.value;
-  return customBaseInput.value.trim().replace(/\/+$/, "");
-}
 
 function drawQr(text) {
   const qr = window.qrcode(0, "M");
@@ -54,30 +50,27 @@ function clearQr() {
 }
 
 function tick() {
-  const left = Math.max(0, Math.ceil((hideAt - Date.now()) / 1000));
+  const leftMs = Math.max(0, hideAt - Date.now());
+  const left = Math.ceil(leftMs / 1000);
   if (left === 0) {
     clearQr();
     return;
   }
-  qrTimer.textContent = `${left}초 뒤 자동으로 지웁니다.`;
+  qrTimer.textContent = `${left}초 뒤 자동으로 지워져요`;
+  qrBar.style.width = `${(leftMs / QR_SHOW_MS) * 100}%`;
 }
 
 function makeQr() {
   formError.textContent = "";
-  const base = baseUrl();
   const key = keyInput.value.trim();
-  if (!/^https:\/\/[^\s]+$/i.test(base)) {
-    formError.textContent = "주소는 https://로 시작해야 합니다.";
-    return;
-  }
   if (!key || /\s/.test(key)) {
-    formError.textContent = "키를 붙여넣어 주세요(공백 없이).";
+    formError.textContent = "키를 공백 없이 붙여넣어 주세요.";
     return;
   }
   try {
-    drawQr(buildKeyQrPayload({ baseUrl: base, apiKey: key }));
+    drawQr(buildKeyQrPayload({ baseUrl: GEMINI_DEFAULT_BASE_URL, apiKey: key }));
   } catch (err) {
-    formError.textContent = `QR을 만들지 못했습니다: ${err.message}`;
+    formError.textContent = `QR을 만들지 못했어요: ${err.message}`;
     return;
   }
   keyInput.value = ""; // QR을 만든 뒤에는 입력칸에 키를 남기지 않는다
@@ -85,12 +78,9 @@ function makeQr() {
   qrWrap.classList.remove("hidden");
   hideAt = Date.now() + QR_SHOW_MS;
   tick();
-  timer = setInterval(tick, 1000);
+  timer = setInterval(tick, 250);
 }
 
-providerSelect.addEventListener("change", () => {
-  customBaseInput.classList.toggle("hidden", providerSelect.value !== "custom");
-});
 $("btnMake").addEventListener("click", makeQr);
 $("btnClear").addEventListener("click", clearQr);
 keyInput.addEventListener("keydown", (e) => {

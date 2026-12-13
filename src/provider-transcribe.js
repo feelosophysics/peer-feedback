@@ -212,10 +212,26 @@ export async function postTranscribe({ apiKey, body, signal, sleepImpl = sleep, 
     if (!poll.ok) throw await readInteractionsError(poll);
     json = await poll.json();
   }
+  // Interactions API는 요청·응답을 기본으로 서버에 보관한다(무료 등급 1일, 유료 55일).
+  // 처리 중 상태를 다시 조회해야 해서 보관을 끌 수 없으므로, 결과를 받은 뒤 바로 지운다(실패해도 결과에는 영향 없음).
+  if (json?.id) deleteInteraction({ apiKey, id: json.id, fetchImpl });
   if (json?.status && json.status !== "completed") {
     throw new Error(`받아적기가 끝나지 않았습니다 (상태: ${json.status}).`);
   }
   return json;
+}
+
+function deleteInteraction({ apiKey, id, fetchImpl }) {
+  try {
+    Promise.resolve(
+      fetchImpl(`${INTERACTIONS_URL}/${String(id).replace(/^interactions\//, "")}`, {
+        method: "DELETE",
+        headers: { "x-goog-api-key": apiKey }
+      })
+    ).catch(() => {});
+  } catch {
+    // 지우기는 덤이다: 실패해도 받아적은 결과는 그대로 쓴다
+  }
 }
 
 /** 받아적기 모델이 받는 형식 이름으로 바꾼다. 지원 목록에 audio/mp4가 없어 m4a로 보낸다(Safari 녹음). */

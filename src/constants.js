@@ -1,15 +1,15 @@
 export const DB_NAME = "peer_feedback_temp_db";
-// 4: 대화마다 내 관찰 기록(habit_records)을 따로 보관
-export const DB_VERSION = 4;
-export const STORE_KEPT_AUDIO = "kept_recordings"; // 사용자가 지울 때까지 보관하는 녹음
-export const STORE_HABIT_RECORDS = "habit_records"; // 대화마다 나에 대한 관찰만(상대 발언·대본 전문 없음)
-export const LEGACY_STORES = ["active_chunks", "extracted_notes"];
+// 5: 내 분석 기록(habit_records)을 없애고 남은 기록을 지운다
+export const DB_VERSION = 5;
+export const STORE_KEPT_AUDIO = "kept_recordings"; // 지금 대화의 녹음(파기하거나 만료될 때까지)
+export const LEGACY_STORES = ["active_chunks", "extracted_notes", "habit_records"];
 
-export const GATEWAY_BASE_URL_STORAGE = "peer_feedback_gateway_base_url";
-export const GATEWAY_KEY_STORAGE = "peer_feedback_key_gateway";
+// 예전 버전이 남긴 저장값. 시작할 때 지우기만 한다(게이트웨이 설정, 기억해 둔 키, Chrome 받아적기 설정).
+export const LEGACY_LOCAL_KEYS = ["peer_feedback_gateway_base_url", "peer_feedback_key_gateway", "peer_feedback_web_speech"];
 export const TRANSCRIPT_BACKUP_STORAGE = "peer_feedback_transcript_backup_v1"; // 예전 형식(지우기만 함)
 export const SESSION_BACKUP_STORAGE = "peer_feedback_session_v2"; // 조각별 받아적기 진행 상태
-export const WEB_SPEECH_PREF_STORAGE = "peer_feedback_web_speech";
+// 공용 PC라 대화 데이터에도 키와 같은 보관 기한을 둔다: { lastActiveAt, endedAt }
+export const DATA_LEASE_STORAGE = "peer_feedback_data_lease_v1";
 export const MISSION_PREF_STORAGE = "peer_feedback_mission";
 export const MY_ROLE_PREF_STORAGE = "peer_feedback_my_role"; // 대화 돌아보기에서 고른 '나는 평가자/피평가자'
 export const MODEL_SKIP_STORAGE = "peer_feedback_model_skip_v1"; // 하루 한도에 걸렸거나 없는 모델을 건너뛰는 기억
@@ -50,7 +50,8 @@ export const TRANSCRIBE_COOLDOWN_MS = 5 * 60 * 1000;
 // 조각을 동시에 받아적는 수. 조각 하나가 약 2만 토큰이라 분당 10만 토큰 한도 안에 들게 둘로 둔다.
 export const TRANSCRIBE_CONCURRENCY = 2;
 
-// OpenAI 호환 게이트웨이 기본 CHAT 모델 카탈로그 (구형 2.5 이하 및 비-CHAT 제외)
+
+// 게이트웨이 경로(화면에서는 없앴고 llm.js에만 남음)가 쓰는 모델 목록
 export const GATEWAY_MODEL_CATALOG = [
   { id: "gemini-3-flash", label: "gemini-3-flash (Google · 0.5x · 대본 1순위)" },
   { id: "gemini-3.1-flash-lite", label: "gemini-3.1-flash-lite (Google · 0.5x · 경량)" },
@@ -67,3 +68,5 @@ export const GATEWAY_MODEL_CATALOG = [
 
 // 동료평가 플랫폼의 피드백 입력란 글자 수 상한
 export const DRAFT_CHAR_LIMIT = 2000;
+// 초안을 쓸 때 모델에게 주는 상한. 모델이 한국어 글자 수를 정확히 못 세서 입력란 상한보다 낮춘다.
+export const DRAFT_TARGET_CHARS = 1800;

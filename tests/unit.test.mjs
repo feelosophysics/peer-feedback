@@ -20,9 +20,7 @@ import {
 import {
   buildFullAnalysisPrompt,
   buildRefinePrompt,
-  buildWebLlmPrompt,
-  getLengthInstruction,
-  getToneInstruction
+  buildWebLlmPrompt
 } from "../src/prompts.js";
 import {
   buildChatMessages,
@@ -114,22 +112,47 @@ test("error helpers and formatters behave consistently", () => {
   assert.equal(escapeHtml('<script>"x"</script>'), "&lt;script&gt;&quot;x&quot;&lt;/script&gt;");
 });
 
-test("tone and length instructions match the new options", () => {
-  assert.match(getToneInstruction("warm_casual"), /다정한 대화체/);
-  assert.match(getToneInstruction(undefined), /다정한 대화체/); // 기본값
-  assert.match(getToneInstruction("polite_haeyo"), /정중한 해요체/);
-  assert.match(getToneInstruction("plain_bullets"), /개조식/);
-  assert.match(getLengthInstruction("short"), /약 300자/);
-  assert.match(getLengthInstruction("medium"), /400–900자/);
-  assert.match(getLengthInstruction("long"), /2000자를 넘기지/);
+test("drafts default to a warm tone and an unpadded length capped at 1800 chars", () => {
+  const { system } = buildFullAnalysisPrompt({ numberedTranscript: "[1] 화자1: 안녕하세요" });
+  assert.match(system, /다정한 대화체/);
+  assert.match(system, /분량을 채우지 않습니다/);
+  assert.match(system, /공백 포함 1800자를 넘지 않게/);
+  assert.doesNotMatch(system, /\[사용자 요청/); // 처음 분석에는 자유 요청이 없다
+});
+
+test("refine prompt edits current drafts by the user's free-text request, grounded in the transcript", () => {
+  const refine = buildRefinePrompt({
+    request: "더 담백하게",
+    drafts: [
+      { from: "화자1", to: "화자2", text: "캐시 이야기가 좋았어요" },
+      { from: "화자2", to: "화자1", text: "질문이 날카로웠어요" }
+    ],
+    roles: { 화자1: "평가자", 화자2: "피평가자" },
+    numberedTranscript: "[1] 화자1: 캐시는 왜 썼어요?\n[2] 화자2: 읽기가 많아서요"
+  });
+  assert.match(refine.system, /\[사용자 요청/);
+  assert.match(refine.system, /더 담백하게/);
+  assert.match(refine.system, /1800자 한도/); // 요청으로 한도를 풀 수 없다
+  assert.match(refine.user, /\[현재 초안\]/);
+  assert.match(refine.user, /캐시 이야기가 좋았어요/);
+  assert.match(refine.user, /읽기가 많아서요/);
+  assert.doesNotMatch(refine.system, /캐시 이야기가 좋았어요/);
+  // 요청이 비어 있으면 요청 칸을 넣지 않는다
+  const plain = buildRefinePrompt({ drafts: [{ from: "화자1", to: "화자2", text: "a" }, { from: "화자2", to: "화자1", text: "b" }], roles: {}, numberedTranscript: "[1] 화자1: x" });
+  assert.doesNotMatch(plain.system, /\[사용자 요청 — /);
 });
 
 test("every prompt builder splits role/rules (system) from conversation material (user)", () => {
   const transcript = "[1] 화자1: 이 함수는 왜 나눴어요?\n[2] 화자2: 테스트하기 쉬우려고요";
   const full = buildFullAnalysisPrompt({ numberedTranscript: transcript });
   const refine = buildRefinePrompt({
-    points: [{ speaker: "화자2", topic: "함수 분리", kind: "설명", quote: "테스트하기 쉬우려고요", summary: "분리 이유" }],
-    roles: { 화자1: "평가자", 화자2: "피평가자" }
+    request: "",
+    drafts: [
+      { from: "화자1", to: "화자2", text: "함수 분리 이야기" },
+      { from: "화자2", to: "화자1", text: "질문 고마워요" }
+    ],
+    roles: { 화자1: "평가자", 화자2: "피평가자" },
+    numberedTranscript: transcript
   });
 
   for (const p of [full, refine]) {
@@ -576,15 +599,13 @@ test("createSpeechController reports elapsed seconds with each finalized result"
 
 test("buildWebLlmPrompt makes one paste-ready message with context, rules, answer format and material", () => {
   const msg = buildWebLlmPrompt({
-    tone: "plain_bullets",
-    length: "short",
     numberedTranscript: "[1] 화자1: 만료는 언제 확인하셨어요\n[2] 화자2: 읽을 때 확인했어요"
   });
   assert.equal(typeof msg, "string");
   assert.match(msg, /대면 동료평가 대화/);
   assert.match(msg, /목소리로 구분해 붙인 것/);
-  assert.match(msg, /담백한 개조식/);
-  assert.match(msg, /약 300자/);
+  assert.match(msg, /다정한 대화체/);
+  assert.match(msg, /1800자/);
   assert.match(msg, /화자1 → 화자2 피드백 초안/);
   assert.match(msg, /text 코드 블록/);
   // 웹 채팅용이라 JSON 출력 지시가 없어야 한다

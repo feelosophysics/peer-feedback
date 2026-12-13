@@ -1,6 +1,8 @@
-// 'QR로 키 받기' 화면 동작: 웹캠으로 QR을 읽어 키를 이 탭에만 넣고, 끝내기·미사용·최대 보관 시간 초과 때 지운다.
-// 키 보관 규칙은 qr-key.js가, 앱의 키·주소 입력칸 처리는 app.js가 맡는다(onApply / onEnd).
+// 키 연결 창 동작: 폰 QR을 웹캠으로 읽거나 붙여넣은 키를 이 탭에만 넣고, 끝내기·미사용·최대 보관 시간 초과 때 지운다.
+// 여러 사람이 쓰는 PC라 붙여넣은 키도 QR 키와 같은 규칙(qr-key.js)으로 보관한다. 앱 쪽 처리는 app.js가 맡는다(onApply / onEnd).
+import { GEMINI_DEFAULT_BASE_URL } from "./constants.js";
 import { parseKeyQrPayload } from "./qr-key.js";
+import { isGeminiBaseUrl } from "./utils.js";
 
 const SCAN_INTERVAL_MS = 250;
 const SCAN_TIMEOUT_MS = 2 * 60 * 1000; // 2분 안에 못 읽으면 카메라를 끈다
@@ -13,7 +15,7 @@ function cameraErrorMessage(err) {
     return "카메라 권한이 막혀 있습니다. 주소창 왼쪽 아이콘에서 카메라를 허용한 뒤 다시 누르세요.";
   }
   if (name === "NotFoundError" || name === "OverconstrainedError") {
-    return "연결된 카메라를 찾지 못했습니다. 키 입력칸에 직접 넣어 주세요.";
+    return "연결된 카메라를 찾지 못했습니다. '직접 붙여넣기'를 써 주세요.";
   }
   if (name === "NotReadableError") {
     return "다른 앱이 카메라를 쓰고 있습니다. 그 앱을 닫고 다시 누르세요.";
@@ -32,6 +34,13 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
     el.qrKeyStatus.textContent = text;
     el.qrKeyStatus.dataset.level = level;
   };
+
+  // 연결 방법 고르기 · QR 읽는 중 · 연결됨 가운데 하나만 보인다.
+  function syncPanels() {
+    const scanning = !el.qrKeyScanner.classList.contains("hidden");
+    const active = !el.qrKeyActive.classList.contains("hidden");
+    el.keyChoose.classList.toggle("hidden", scanning || active);
+  }
 
   function renderPhonePageLink() {
     const url = new URL("./key-qr.html", window.location.href).href;
@@ -55,11 +64,12 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
     el.qrKeyVideo.srcObject = null;
     el.qrKeyScanner.classList.add("hidden");
     el.btnQrKeyStart.disabled = false;
+    syncPanels();
   }
 
   async function startScan() {
     if (typeof window.BarcodeDetector === "undefined") {
-      setStatus("이 브라우저는 QR 읽기를 지원하지 않습니다(macOS·Android의 Chrome에서 됩니다). 키 입력칸을 쓰세요.", "warn");
+      setStatus("이 브라우저는 QR 읽기를 지원하지 않습니다(macOS·Android의 Chrome에서 됩니다). '직접 붙여넣기'를 써 주세요.", "warn");
       return;
     }
     let detector;
@@ -68,7 +78,7 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
       if (!formats.includes("qr_code")) throw new Error("qr_code 미지원");
       detector = new window.BarcodeDetector({ formats: ["qr_code"] });
     } catch {
-      setStatus("이 브라우저는 QR 읽기를 지원하지 않습니다(macOS·Android의 Chrome에서 됩니다). 키 입력칸을 쓰세요.", "warn");
+      setStatus("이 브라우저는 QR 읽기를 지원하지 않습니다(macOS·Android의 Chrome에서 됩니다). '직접 붙여넣기'를 써 주세요.", "warn");
       return;
     }
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
@@ -90,6 +100,7 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
 
     renderPhonePageLink();
     el.qrKeyScanner.classList.remove("hidden");
+    syncPanels();
     el.qrKeyVideo.srcObject = stream;
     try {
       await el.qrKeyVideo.play();
@@ -113,6 +124,10 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
         const codes = await detector.detect(el.qrKeyVideo);
         for (const code of codes) {
           const parsed = parseKeyQrPayload(code.rawValue);
+          if (parsed && !isGeminiBaseUrl(parsed.baseUrl)) {
+            setStatus("Gemini 키 QR이 아니에요. 폰 페이지에서 Gemini 키로 다시 만들어 주세요.", "warn");
+            continue;
+          }
           if (parsed) {
             stopScan();
             apply(parsed);
@@ -131,12 +146,12 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
   function renderActive(rec) {
     const active = Boolean(rec);
     el.qrKeyActive.classList.toggle("hidden", !active);
-    el.btnQrKeyStart.classList.toggle("hidden", active);
     if (active) {
       const min = Math.max(1, Math.ceil(session.remainingMs() / 60000));
-      const hard = new Date(session.hardExpiresAt()).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
-      el.qrKeyRemain.textContent = `쓰지 않으면 약 ${min}분 뒤, 쓰는 중이어도 ${hard}에 자동으로 지웁니다`;
+      const hard = new Date(session.hardExpiresAt()).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
+      el.qrKeyRemain.textContent = `쓰지 않으면 약 ${min}분 뒤, 늦어도 ${hard}에 키와 대화 데이터를 자동으로 지워요.`;
     }
+    syncPanels();
   }
 
   function tick() {
@@ -154,10 +169,11 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
 
   function apply(parsed, { restored = false } = {}) {
     const rec = restored ? parsed : session.save(parsed);
-    onApply(rec, { restored });
+    // isActive()가 참이 된 뒤에 알린다(앱이 받자마자 연결 상태를 다시 그린다).
     renderActive(rec);
-    setStatus(restored ? "이 탭에 남아 있던 QR 키를 다시 씁니다." : "키를 받았습니다. 이 탭에만 보관합니다.", "ok");
-    onLog?.(restored ? "이 탭에 보관 중인 QR 키를 불러왔습니다." : "QR로 키를 받았습니다 (이 탭에만 보관).", "ok");
+    onApply(rec, { restored });
+    setStatus("");
+    onLog?.(restored ? "이 탭에 보관 중인 키를 불러왔습니다." : "키를 받았습니다 (이 탭에만 보관).", "ok");
     clearInterval(tickTimer);
     tickTimer = setInterval(tick, TICK_MS);
   }
@@ -173,10 +189,22 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
     if (!wasActive) return;
     onEnd(reason);
     const msg = reason === "expired"
-      ? "보관 시간이 지나 QR로 받은 키를 지웠습니다. 계속 쓰려면 QR을 다시 받으세요."
-      : "QR로 받은 키를 지웠습니다.";
+      ? "보관 시간이 지나 키를 지웠어요. 계속 쓰려면 다시 연결해 주세요."
+      : "키를 지웠어요.";
     setStatus(msg, reason === "expired" ? "warn" : "ok");
     onLog?.(msg, "ok");
+  }
+
+  /** 붙여넣은 키를 QR 키와 같은 규칙으로 이 탭에 보관한다. 형식이 이상하면 false */
+  function applyManual(apiKey) {
+    const key = String(apiKey || "").trim();
+    if (!key || /\s/.test(key)) {
+      setStatus("키 형식이 이상해요. 공백 없이 키만 붙여넣어 주세요.", "warn");
+      return false;
+    }
+    stopScan();
+    apply({ baseUrl: GEMINI_DEFAULT_BASE_URL, apiKey: key });
+    return true;
   }
 
   function isActive() {
@@ -225,5 +253,5 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
     return Boolean(rec);
   }
 
-  return { bind, restore, end, isActive, useKey, stopScan };
+  return { bind, restore, end, isActive, useKey, stopScan, applyManual, setStatus };
 }

@@ -3,98 +3,82 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>동료평가 상호 피드백</title>
+  <title>동료평가 피드백</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <div class="container">
     <header class="topbar">
-      <button id="btnHome" class="topbar-title" type="button" title="처음 화면으로">동료평가 상호 피드백</button>
-      <div class="topbar-actions">
-        <!-- 고르면 받아적기·초안이 그 미션의 범용 용어와 주제 범위를 참고한다 -->
-        <select id="missionSelect" class="mission-chip" aria-label="대화한 미션" title="미션을 고르면 받아적기와 초안이 그 미션에 자주 나오는 용어를 알아듣고, 미션 이야기와 그 밖의 탐구를 더 잘 가려요">
-          <option value="">미션 고르기 (선택)</option>
-        </select>
-        <button id="connectionChip" class="conn-chip" type="button" title="연결 설정 열기">키 없음 · 연결 설정</button>
-      </div>
+      <button id="btnHome" class="topbar-title" type="button" title="처음 화면으로">동료평가 피드백</button>
+      <button id="connectionChip" class="conn-chip" type="button" title="키 연결 열기">키 없음 · 연결하기</button>
     </header>
 
-    <!-- 로컬 실행기 안내: 게이트웨이 주소를 쓰는데 프록시가 없을 때만 보인다 -->
-    <section id="proxyNoticeBanner" class="notice notice-warn hidden" aria-live="polite">
-      <div class="notice-title">게이트웨이를 쓰려면 로컬 실행기가 필요해요</div>
-      <p class="notice-desc">학습장 게이트웨이는 브라우저 직접 호출을 막습니다. 이 폴더에서 아래 명령을 실행한 뒤 <code>http://localhost:8765</code>를 여세요. Gemini 키를 쓰면 실행기가 필요 없습니다.</p>
-      <div class="notice-actions">
-        <code class="cmd">node server.mjs</code>
-        <button id="btnCopyNodeCmd" class="btn-secondary btn-sm" type="button">복사</button>
-        <button id="btnRecheckProxy" class="btn-secondary btn-sm" type="button">다시 확인</button>
-      </div>
-    </section>
-
-    <!-- 지난 작업: 정리하다 만 대화나 보관 녹음이 남아 있을 때 -->
-    <section id="resumeBanner" class="notice hidden" aria-live="polite">
-      <div class="notice-title">지난 작업이 남아 있어요</div>
-      <p id="resumeDesc" class="notice-desc"></p>
-      <div class="notice-actions">
-        <button id="btnResume" class="btn-primary btn-sm" type="button">이어서 보기</button>
-        <button id="btnResumeDiscard" class="btn-ghost btn-sm" type="button">지우고 새로 시작</button>
-      </div>
+    <!-- 파일로 열었을 때: 마이크·카메라와 모듈 불러오기가 막힌다 -->
+    <section id="fileNoticeBanner" class="notice notice-warn hidden">
+      <p class="notice-title">이 파일은 주소(localhost)로 열어야 해요</p>
+      <p class="notice-desc">이 폴더에서 <code>node server.mjs</code>를 실행한 뒤 <code>http://localhost:8765</code>를 여세요.</p>
     </section>
 
     <div id="globalError" class="error-box" role="alert"></div>
 
-    <!-- 1. 처음 화면: 한 가지 행동 -->
+    <!-- 1. 처음 화면 -->
     <main id="screenHome" class="screen" data-screen="home">
-      <div class="hero">
-        <h1 class="hero-title">대화를 녹음하면<br />서로에게 남길 피드백 초안과<br />알아듣기 쉽게 말했는지 돌아보기를 만들어요</h1>
-        <p class="hero-sub">녹음 → 자동으로 받아적기 → 초안 두 개 + 대화 돌아보기</p>
-        <button id="btnStartRec" class="btn-record" type="button">● 녹음 시작</button>
-        <p class="hero-note">녹음 전에 상대에게 알리고 동의를 받아 주세요. 녹음은 대화하는 동안에도 약 14분마다 Google(Gemini)로 보내 받아적어요. 녹음을 중간에 지워도 이미 보낸 부분은 되돌릴 수 없어요.</p>
-      </div>
-      <div class="hero-alt">
-        <span>이미 녹음 파일이 있나요?</span>
-        <button id="btnImportFile" class="btn-link" type="button">녹음 파일 불러오기</button>
-        <input id="audioFileInput" type="file" accept="audio/*,.m4a,.mp3,.webm,.wav,.ogg" class="hidden" />
-      </div>
-      <section class="card sub-card history-card">
-        <div class="card-header">
-          <h2 class="card-title">내 분석 기록 <span class="help-text">대화마다 나에 대한 관찰만 이 브라우저에 남아요</span></h2>
-          <button id="btnExportHabits" class="btn-secondary btn-sm" type="button">내 분석 내보내기</button>
+      <!-- 지난 대화 데이터가 이 브라우저에 남아 있을 때 -->
+      <section id="resumeBanner" class="notice notice-data hidden" aria-live="polite">
+        <p class="notice-title">지난 대화 데이터가 이 브라우저에 남아 있어요</p>
+        <p id="resumeDesc" class="notice-desc"></p>
+        <div class="notice-actions">
+          <button id="btnResume" class="btn-primary" type="button">결과 다시 보기</button>
+          <button id="btnResumeDiscard" class="btn-danger-soft" type="button">모두 지우기</button>
         </div>
-        <div id="historyBox"></div>
       </section>
+
+      <h1 class="hero-title">대화를 녹음하면<br />피드백 초안을 만들어 드려요</h1>
+      <p id="heroSub" class="hero-sub">끝나면 초안 두 개와 대화 돌아보기까지 자동으로 나와요.</p>
+
+      <div class="list-card">
+        <!-- 고르면 받아적기·초안이 그 미션의 범용 용어와 주제 범위를 참고한다 -->
+        <label class="list-row" for="missionSelect">
+          <span>미션</span>
+          <select id="missionSelect" class="row-select" title="미션을 고르면 그 미션에 자주 나오는 용어를 더 정확히 받아적고, 미션 이야기와 그 밖의 탐구를 가려요">
+            <option value="">선택 안 함</option>
+          </select>
+        </label>
+      </div>
+
+      <button id="btnStartRec" class="btn-cta" type="button">녹음 시작</button>
+      <p id="consentNote" class="fine center consent-note"></p>
     </main>
 
     <!-- 2. 녹음 중 -->
     <main id="screenRecording" class="screen hidden" data-screen="recording">
       <div class="card rec-card">
-        <div class="rec-head">
-          <span id="recStatusBadge" class="status-badge recording"><span class="dot"></span>녹음 중</span>
-          <span id="timerDisplay" class="timer-display">00:00:00</span>
+        <span id="recStatusBadge" class="status-badge recording"><span class="dot"></span>녹음 중</span>
+        <div id="timerDisplay" class="timer-display">00:00:00</div>
+        <canvas id="waveformCanvas" width="900" height="72" aria-label="실시간 마이크 입력 파형"></canvas>
+        <div class="btn-pair">
+          <button id="btnPauseRec" class="btn-secondary btn-lg" type="button">일시정지</button>
+          <button id="btnStopRec" class="btn-primary btn-lg" type="button">녹음 끝내기</button>
         </div>
-        <canvas id="waveformCanvas" width="900" height="58" aria-label="실시간 마이크 입력 파형"></canvas>
-        <div class="rec-controls">
-          <button id="btnPauseRec" class="btn-secondary" type="button">❚❚ 일시정지</button>
-          <button id="btnStopRec" class="btn-primary" type="button">■ 녹음 끝내기</button>
+        <p id="earlyStatus" class="fine center early-status" aria-live="polite"></p>
+      </div>
+      <!-- 키가 없을 때만: Chrome 받아적기 글이 대본이 된다 -->
+      <div id="liveBox" class="card live-box hidden">
+        <div class="live-head">
+          <span>받아적는 중 (Chrome 음성인식)</span>
+          <span id="speechStatusBadge" class="speech-badge">대기</span>
         </div>
-        <p id="earlyStatus" class="help-text early-status" aria-live="polite"></p>
-        <div id="liveBox" class="live-box">
-          <div class="live-head">
-            <span>Chrome 받아적기 (보조)</span>
-            <span id="speechStatusBadge" class="speech-badge">대기</span>
-          </div>
-          <div id="liveTranscript" class="live-transcript" aria-live="off"></div>
-          <div id="speechInterimLine" class="interim-line"></div>
-        </div>
+        <div id="liveTranscript" class="live-transcript" aria-live="off"></div>
+        <div id="speechInterimLine" class="interim-line"></div>
       </div>
     </main>
 
     <!-- 3. 정리 중: 조각별 받아적기 → 초안·분석 -->
     <main id="screenProcess" class="screen hidden" data-screen="process">
+      <h1 class="page-title">대화를 정리하고 있어요</h1>
+      <p id="processSummary" class="hero-sub"></p>
+
       <div class="card">
-        <div class="card-header">
-          <h2 class="card-title">대화 정리</h2>
-        </div>
-        <p id="processSummary" class="help-text"></p>
         <ol id="segmentList" class="seg-list"></ol>
         <p id="analysisStep" class="seg-item"></p>
 
@@ -108,36 +92,36 @@
           <button id="btnRetryFailed" class="btn-primary hidden" type="button">실패한 조각 다시 받아적기</button>
           <button id="btnContinuePartial" class="btn-secondary hidden" type="button">빠진 조각 없이 계속</button>
           <button id="btnRetryAnalysis" class="btn-primary hidden" type="button">초안·분석 다시 시도</button>
-          <button id="btnUseSpeechText" class="btn-secondary hidden" type="button">Chrome 받아적기 글로 계속</button>
-          <button id="btnHintSettings" class="btn-secondary hidden" type="button">키 연결</button>
+          <button id="btnHintSettings" class="btn-primary hidden" type="button">키 연결하기</button>
         </div>
         <p id="webLlmFallback" class="help-text hidden">API로 초안을 만들지 못했어요. 대본과 작성 규칙을 합쳐
-          <button id="btnCopyWebLlmPrompt" class="btn-link" type="button">웹 LLM용 메시지 복사</button>해 채팅창에 붙여넣을 수 있어요.</p>
+          <button id="btnCopyWebLlmPrompt" class="btn-link" type="button">웹 LLM용 메시지 복사</button>해 ChatGPT·Claude 같은 채팅창에 붙여넣을 수 있어요.</p>
 
+        <!-- 받아적기가 실패했을 때만: 지금 녹음을 파일로 받아 둘 수 있다 -->
         <div id="currentRecordingBox" class="kept-audio-list"></div>
       </div>
 
       <!-- 멈췄을 때(받아적기·초안 실패) 어느 구간에서 얼마나 걸렸는지 -->
-      <details id="processTimingCard" class="card sub-card timing-card hidden">
-        <summary class="card-title">처리에 걸린 시간 <span id="processTimingHeadline" class="help-text"></span></summary>
+      <details id="processTimingCard" class="card fold-card timing-card hidden">
+        <summary>처리에 걸린 시간 <span id="processTimingHeadline" class="summary-meta"></span></summary>
         <div class="timing-actions"><button id="btnCopyTimingProcess" class="btn-secondary btn-sm" type="button">요약 복사</button></div>
         <div id="processTimingBody"></div>
       </details>
 
       <!-- 받아적은 대본: 초안·분석을 기다리지 않고 조각을 받아적을 때마다 채운다 -->
-      <section id="processTranscriptCard" class="card sub-card hidden">
+      <section id="processTranscriptCard" class="card hidden">
         <div class="card-header">
-          <h2 class="card-title">대본 <span id="processTranscriptMeta" class="help-text"></span></h2>
+          <h2 class="card-title">대본 미리 보기 <span id="processTranscriptMeta" class="summary-meta"></span></h2>
           <div class="transcript-actions">
-            <button id="btnCopyTranscriptLive" class="btn-secondary btn-sm" type="button">대본 복사</button>
-            <button id="btnDownloadTranscriptLive" class="btn-secondary btn-sm" type="button">.txt 내려받기</button>
+            <button id="btnCopyTranscriptLive" class="btn-secondary btn-sm" type="button">복사</button>
+            <button id="btnDownloadTranscriptLive" class="btn-secondary btn-sm" type="button">.txt</button>
           </div>
         </div>
         <div id="processTranscriptBox" class="transcript-box"></div>
       </section>
     </main>
 
-    <!-- 4. 결과: 초안 / 대화 돌아보기 (탭 전환에는 모델 호출이 없다) -->
+    <!-- 4. 결과: 초안 / 대화 돌아보기 / 대본 (탭 전환에는 모델 호출이 없다) -->
     <main id="screenResult" class="screen hidden" data-screen="result">
       <div class="nav-row">
         <div class="tabs" role="tablist" aria-label="결과 보기">
@@ -145,62 +129,52 @@
           <button id="tabReflection" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panelReflection">대화 돌아보기</button>
           <button id="tabTranscript" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panelTranscript">대본</button>
         </div>
-        <button id="btnNewSession" class="btn-ghost btn-sm" type="button">새 대화 시작</button>
       </div>
 
-      <section id="panelDrafts" role="tabpanel" aria-labelledby="tabDrafts">
-        <div class="role-banner">
-          <div class="role-info">
-            <div id="roleLineA">-</div>
-            <div id="roleLineB">-</div>
-          </div>
-          <button id="btnSwapRoles" class="btn-secondary btn-sm" type="button" title="이름표만 바꿉니다. 모델을 다시 부르지 않아요.">⇄ 역할 바꾸기</button>
-        </div>
-        <div class="grid-2">
-          <div class="draft-card">
-            <div class="draft-header">
-              <h3 id="draftTitleA" class="draft-title">-</h3>
-              <button id="btnCopyDraftA" class="btn-primary btn-sm" type="button">복사</button>
-            </div>
-            <textarea id="draftTextareaA" class="draft-textarea"></textarea>
-            <div class="draft-footer"><span id="draftCountA">0/2000자</span></div>
-          </div>
-          <div class="draft-card">
-            <div class="draft-header">
-              <h3 id="draftTitleB" class="draft-title">-</h3>
-              <button id="btnCopyDraftB" class="btn-primary btn-sm" type="button">복사</button>
-            </div>
-            <textarea id="draftTextareaB" class="draft-textarea"></textarea>
-            <div class="draft-footer"><span id="draftCountB">0/2000자</span></div>
-          </div>
-        </div>
-        <p class="help-text center">붙여넣기 전에 직접 읽고 다듬어 주세요. <span id="resultModelNote"></span></p>
+      <!-- 키 없이 녹음했을 때: 화자 구분 없는 대본을 웹 LLM에 붙여넣어 초안을 받는다 -->
+      <section id="speechOnlyCard" class="card speech-only hidden">
+        <h2 class="card-title">대본을 웹 LLM에 붙여넣어 초안을 받으세요</h2>
+        <p class="help-text">키 없이 녹음해 Chrome 음성인식으로 받아적었어요. 화자 구분이 없어 대화 돌아보기는 만들지 않아요.</p>
+        <button id="btnCopyWebLlmSpeech" class="btn-cta" type="button">웹 LLM용 메시지 복사</button>
+        <p class="fine">대본과 작성 규칙을 합친 메시지예요. ChatGPT·Claude 같은 채팅창에 붙여넣으면 두 초안을 써 줘요. 붙여넣는 순간 대화 내용이 그 서비스로 가요.</p>
+        <button id="btnUpgradeWithKey" class="btn-secondary" type="button">키 연결하고 화자 구분해 다시 정리</button>
+      </section>
 
-        <details id="refineCard" class="card sub-card">
-          <summary class="card-title">말투 · 분량 바꿔 다시 쓰기</summary>
-          <div class="grid-2">
-            <div class="field">
-              <label for="toneSelect">말투</label>
-              <select id="toneSelect">
-                <option value="warm_casual" selected>다정한 대화체 (기본)</option>
-                <option value="polite_haeyo">정중한 해요체</option>
-                <option value="plain_bullets">담백한 개조식</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="lengthSelect">분량</label>
-              <select id="lengthSelect">
-                <option value="short">짧게 (약 300자)</option>
-                <option value="medium" selected>기본 (대화 근거만큼 · 약 400–900자)</option>
-                <option value="long">길게 (2000자 이내 상세)</option>
-              </select>
-            </div>
+      <section id="panelDrafts" role="tabpanel" aria-labelledby="tabDrafts">
+        <div class="draft-card">
+          <div class="draft-header">
+            <h3 id="draftTitleA" class="draft-title">-</h3>
+            <button id="btnCopyDraftA" class="btn-tonal btn-sm" type="button">복사</button>
           </div>
-          <p id="refineNote" class="help-text">처음 분석에서 뽑아 둔 대화 포인트로 다시 씁니다(호출 1번).</p>
-          <div class="action-row">
-            <button id="btnRegenerateDrafts" class="btn-primary" type="button">이 조건으로 다시 쓰기</button>
+          <textarea id="draftTextareaA" class="draft-textarea"></textarea>
+          <div class="draft-footer"><span id="draftCountA">0/2000자</span></div>
+        </div>
+        <div class="draft-card">
+          <div class="draft-header">
+            <h3 id="draftTitleB" class="draft-title">-</h3>
+            <button id="btnCopyDraftB" class="btn-tonal btn-sm" type="button">복사</button>
           </div>
-        </details>
+          <textarea id="draftTextareaB" class="draft-textarea"></textarea>
+          <div class="draft-footer"><span id="draftCountB">0/2000자</span></div>
+        </div>
+        <p class="fine center">붙여넣기 전에 직접 읽고 다듬어 주세요. <span id="resultModelNote"></span></p>
+
+        <section class="card refine-card">
+          <h2 class="card-title">초안 다시 쓰기</h2>
+          <p class="help-text">원하는 말투나 더 넣고 싶은 내용을 적어 주세요. 대본을 다시 보고 요청한 부분만 고쳐요(호출 1번).</p>
+          <textarea id="refineInput" class="refine-input" rows="3" placeholder="예: 조금 더 담백하게, 캐시 이야기는 구체적인 장면을 하나 더 넣어서"></textarea>
+          <div class="chip-row" aria-label="자주 쓰는 요청">
+            <button class="chip" type="button" data-refine="더 담백하게">더 담백하게</button>
+            <button class="chip" type="button" data-refine="더 정중하게">더 정중하게</button>
+            <button class="chip" type="button" data-refine="인상 깊은 장면을 더 구체적으로">인상 깊은 장면 더</button>
+          </div>
+          <button id="btnRegenerateDrafts" class="btn-primary btn-block" type="button">이 요청으로 다시 쓰기</button>
+        </section>
+
+        <div class="list-card">
+          <button id="btnSwapRoles" class="list-row" type="button" title="이름표만 바꿉니다. 모델을 다시 부르지 않아요."><span>평가자·피평가자가 반대로 잡혔나요?</span><span class="row-value">바꾸기 ›</span></button>
+        </div>
+        <div id="roleInfo" class="fine role-info"><div id="roleLineA">-</div><div id="roleLineB">-</div></div>
       </section>
 
       <section id="panelReflection" class="hidden" role="tabpanel" aria-labelledby="tabReflection">
@@ -210,113 +184,110 @@
       <section id="panelTranscript" class="hidden" role="tabpanel" aria-labelledby="tabTranscript">
         <div class="card">
           <div class="card-header">
-            <h2 class="card-title">대본 <span class="help-text">[시작–끝]은 녹음을 시작한 때부터 잰 시각</span></h2>
+            <h2 class="card-title">대본 <span id="transcriptMeta" class="summary-meta">[시작–끝]은 녹음을 시작한 때부터 잰 시각</span></h2>
             <div class="transcript-actions">
-              <button id="btnCopyTranscript" class="btn-secondary btn-sm" type="button">대본 복사</button>
-              <button id="btnDownloadTranscript" class="btn-secondary btn-sm" type="button">.txt 내려받기</button>
+              <button id="btnCopyTranscript" class="btn-secondary btn-sm" type="button">복사</button>
+              <button id="btnDownloadTranscript" class="btn-secondary btn-sm" type="button">.txt</button>
             </div>
           </div>
           <div id="transcriptBox" class="transcript-box"></div>
         </div>
       </section>
 
-      <!-- 녹음을 끝낸 뒤(또는 정리를 시작한 뒤) 초안이 나오기까지 어느 구간에서 얼마나, 왜 걸렸는지 -->
-      <details id="timingCard" class="card sub-card timing-card">
-        <summary class="card-title">처리에 걸린 시간 <span id="timingHeadline" class="help-text"></span></summary>
+      <!-- 녹음을 끝낸 뒤 초안이 나오기까지 어느 구간에서 얼마나, 왜 걸렸는지 -->
+      <details id="timingCard" class="card fold-card timing-card">
+        <summary>처리에 걸린 시간 <span id="timingHeadline" class="summary-meta"></span></summary>
         <div class="timing-actions"><button id="btnCopyTiming" class="btn-secondary btn-sm" type="button">요약 복사</button></div>
         <div id="timingBody"></div>
       </details>
+
+      <!-- 여러 사람이 쓰는 PC라 다 쓰면 바로 지우게 한다 -->
+      <section class="card purge-card">
+        <h2 class="card-title">이 대화 데이터 지우기</h2>
+        <p class="help-text">이 브라우저에 있는 녹음, 대본, 초안과 연결한 키를 지워요. 이미 Google로 보낸 부분은 되돌릴 수 없어요. 초안을 복사한 뒤 눌러 주세요.</p>
+        <p id="leaseNote" class="fine"></p>
+        <button id="btnPurgeResult" class="btn-danger btn-block" type="button">모두 지우기</button>
+      </section>
+
+      <button id="btnNewSession" class="btn-ghost btn-block" type="button">새 대화 녹음하기</button>
     </main>
 
     <footer class="app-footer">
       <details id="auditLogDetails" class="audit-details">
-        <summary>기록 · 데이터 관리</summary>
-        <div class="audit-bar">
-          <span>모델: <span id="statUsedModel" class="footer-stat-val">-</span></span>
-          <button id="btnPurgeAll" class="btn-danger-outline btn-sm" type="button">전체 즉시 파기 (대본·녹음·내 분석 기록·키)</button>
-        </div>
-        <div id="keptAudioList" class="kept-audio-list"></div>
-        <div class="audit-log-head">상세 로그 (<span id="auditLogCount">0</span>)</div>
+        <summary>상세 로그 (<span id="auditLogCount">0</span>)</summary>
         <div id="auditLog" class="audit-log" aria-live="polite"></div>
       </details>
     </footer>
   </div>
 
-  <!-- 연결 설정: 필요할 때만 연다 -->
-  <dialog id="settingsDialog" class="settings-dialog" aria-labelledby="settingsTitle">
-    <form method="dialog" class="settings-head">
-      <h2 id="settingsTitle">Gemini 키 연결</h2>
-      <button class="btn-ghost btn-sm" type="submit" aria-label="닫기">닫기</button>
+  <!-- 키 연결: 필요할 때만 연다 -->
+  <dialog id="settingsDialog" class="sheet-dialog" aria-labelledby="settingsTitle">
+    <form method="dialog" class="sheet-close">
+      <button class="icon-btn" type="submit" aria-label="닫기">✕</button>
     </form>
+    <h2 id="settingsTitle" class="sheet-title">Gemini 키를 연결해요</h2>
     <p id="settingsReason" class="settings-reason hidden"></p>
 
-    <div id="gatewayUrlField" class="field hidden">
-      <label for="gatewayBaseUrlInput">게이트웨이 주소</label>
-      <input id="gatewayBaseUrlInput" type="text" placeholder="예: https://api.example.com (#api=주소 북마크 지원)" autocomplete="off" />
+    <div id="keyChoose">
+      <p class="sheet-sub">키는 이 탭에만 두고, 30분 동안 쓰지 않거나 3시간이 지나면 대화 데이터와 함께 지워요.</p>
+      <button id="btnQrKeyStart" class="option-card is-recommended" type="button">
+        <span class="option-icon" aria-hidden="true">▦</span>
+        <span class="option-text"><b>폰으로 받기 <span class="tag-rec">추천</span></b><small>폰에서 키를 QR로 만들어 카메라에 비추면 끝나요</small></span>
+      </button>
+      <button id="btnPasteKey" class="option-card" type="button">
+        <span class="option-icon is-gray" aria-hidden="true">⌘</span>
+        <span class="option-text"><b>직접 붙여넣기</b><small>키를 이 PC에 붙여넣어요</small></span>
+      </button>
+      <div id="keyPasteBox" class="paste-box hidden">
+        <div class="key-field">
+          <input id="apiKeyInput" type="password" placeholder="Gemini API 키 붙여넣기" autocomplete="off" aria-label="Gemini API 키" />
+          <button id="btnToggleKey" class="btn-ghost btn-sm" type="button">보기</button>
+        </div>
+        <button id="btnApplyKey" class="btn-primary btn-block" type="button">연결하기</button>
+      </div>
+      <p class="fine center sheet-foot">키는 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>에서 무료로 만들 수 있어요 · 무료 키는 입력(녹음 포함)이 Google 제품 개선에 쓰일 수 있어요 · Gemini API는 만 18세 이상</p>
     </div>
 
-    <div class="key-field">
-      <input id="apiKeyInput" type="password" placeholder="Gemini API 키 붙여넣기" autocomplete="off" aria-label="API 키" />
-      <button id="btnToggleKey" class="btn-ghost btn-sm" type="button">보기</button>
-    </div>
-    <p id="keyHint" class="help-text">키는 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>에서 만들어요. 요청 수를 아끼려고 미리 확인하지 않고, 첫 정리 때 확인돼요.</p>
-    <div id="diagnosticsResultBox" class="diag-box hidden" aria-live="polite"></div>
-
-    <div class="settings-links">
-      <button id="btnQrKeyStart" class="btn-link" type="button">폰에서 QR로 받기</button>
-      <span aria-hidden="true">·</span>
-      <button id="btnSwitchProvider" class="btn-link" type="button">학습장 게이트웨이 쓰기</button>
-    </div>
-
-    <div class="qr-key-box">
-      <div id="qrKeyScanner" class="qr-key-scanner hidden">
+    <div id="qrKeyScanner" class="qr-key-scanner hidden">
+      <p class="sheet-sub">폰 화면의 QR을 카메라에 비춰 주세요.</p>
+      <div class="cam-box">
         <video id="qrKeyVideo" class="qr-key-video" playsinline muted></video>
-        <div class="qr-key-phone">
-          <div id="qrKeyPhoneQr" class="qr-key-phone-qr" aria-hidden="true"></div>
-          <p class="help-text">폰 카메라로 이 QR을 찍으면 키 QR 페이지가 열립니다.<br /><span id="qrKeyPhoneUrl" class="qr-key-url"></span></p>
-          <button id="btnQrKeyCancel" class="btn-secondary btn-sm" type="button">카메라 끄기</button>
+        <span class="cam-frame" aria-hidden="true"></span>
+      </div>
+      <div class="pair-box">
+        <div id="qrKeyPhoneQr" class="qr-key-phone-qr" aria-hidden="true"></div>
+        <div>
+          <b>폰에 키 QR 페이지가 없나요?</b>
+          <p class="fine">이 QR을 폰 카메라로 찍으면 열려요.<br /><span id="qrKeyPhoneUrl" class="qr-key-url"></span></p>
         </div>
       </div>
-      <div id="qrKeyActive" class="qr-key-active hidden">
-        <span class="conn-chip ok">QR로 받은 키 사용 중</span>
-        <span id="qrKeyRemain" class="help-text"></span>
-        <button id="btnQrKeyEnd" class="btn-danger-outline btn-sm" type="button">끝내기 (키 지우기)</button>
-      </div>
-      <p id="qrKeyStatus" class="qr-key-status" aria-live="polite"></p>
+      <button id="btnQrKeyCancel" class="btn-secondary btn-block" type="button">취소</button>
     </div>
 
-    <details id="advancedDetails" class="sub-details settings-advanced">
-      <summary>고급</summary>
-      <div class="sub-details-body">
-        <label class="checkbox-label">
-          <input id="rememberKeyCheckbox" type="checkbox" />
-          <span>이 브라우저에 키 기억하기 (개인 PC에서만)</span>
-        </label>
-        <label class="checkbox-label">
-          <input id="webSpeechCheckbox" type="checkbox" checked />
-          <span>녹음 중 Chrome 받아적기도 함께 켜기 (보조 대본 · 음성이 Google 음성인식 서버로 갑니다)</span>
-        </label>
-        <div class="field">
-          <label for="modelSelect">초안·분석 모델</label>
-          <select id="modelSelect"></select>
-          <input id="customModelInput" class="hidden" type="text" placeholder="예: gemini-4-neon" />
-          <span id="modelSyncStatus" class="help-text">받아적기는 전용 모델(gemini-transcribe-1)이 맡아요. '모델 목록 받기'를 누르면 이 키로 쓸 수 있는 모델을 보여 줘요.</span>
-        </div>
-        <div class="action-row">
-          <button id="btnDiagnoseGateway" class="btn-secondary btn-sm hidden" type="button">게이트웨이 연결 확인</button>
-          <button id="btnSyncModels" class="btn-secondary btn-sm" type="button">모델 목록 받기</button>
-          <button id="btnClearModelSkips" class="btn-secondary btn-sm" type="button" title="하루 한도·없는 모델로 기억해 건너뛰던 모델을 다시 시도합니다.">건너뛰는 모델 잊기</button>
-          <button id="btnClearKey" class="btn-danger-outline btn-sm" type="button">저장된 키·주소 삭제</button>
-        </div>
-      </div>
-    </details>
+    <div id="qrKeyActive" class="key-active hidden">
+      <div class="ok-circle" aria-hidden="true">✓</div>
+      <h3 class="center">연결됐어요</h3>
+      <p id="qrKeyRemain" class="help-text center"></p>
+      <button id="btnKeyDone" class="btn-primary btn-block" type="button">확인</button>
+      <button id="btnQrKeyEnd" class="btn-ghost btn-block is-danger" type="button">지금 키 지우기</button>
+    </div>
 
-    <p class="settings-notes help-text">무료 키는 입력(녹음 포함)이 Google 제품 개선에 쓰일 수 있어요 · Gemini API는 만 18세 이상</p>
+    <p id="qrKeyStatus" class="qr-key-status" aria-live="polite"></p>
+  </dialog>
+
+  <!-- 녹음 끝내기 확인: 실수로 끝내면 되돌릴 수 없고, 곧장 정리(모델 호출)가 시작된다 -->
+  <dialog id="stopDialog" class="sheet-dialog" aria-labelledby="stopTitle">
+    <h2 id="stopTitle" class="sheet-title">녹음을 끝낼까요?</h2>
+    <p class="sheet-sub">끝내면 이어서 녹음할 수 없고, 바로 대화를 정리하기 시작해요.</p>
+    <div class="btn-pair">
+      <button id="btnStopCancel" class="btn-secondary btn-lg" type="button">계속 녹음</button>
+      <button id="btnStopConfirm" class="btn-primary btn-lg" type="button">끝내고 정리</button>
+    </div>
   </dialog>
 
   <script>
     if (window.location.protocol === "file:") {
-      document.getElementById("proxyNoticeBanner").classList.remove("hidden");
+      document.getElementById("fileNoticeBanner").classList.remove("hidden");
     }
   </script>
   <script src="./vendor/qrcode.js"></script>

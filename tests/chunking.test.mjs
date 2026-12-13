@@ -125,7 +125,7 @@ test("transcribeSegments skips done segments, keeps going after a failure, and p
   assert.equal(assembleTranscript(retried).entries.length, 4);
 });
 
-test("model skip memory: a per-day 429 waits until Pacific midnight, a 404 is skipped for good", () => {
+test("model skip memory: a per-day 429 and a 404 both wait until Pacific midnight", () => {
   const map = new Map();
   const storage = { getItem: (k) => map.get(k) ?? null, setItem: (k, v) => map.set(k, v), removeItem: (k) => map.delete(k) };
   let now = Date.UTC(2026, 6, 1, 18, 0); // 태평양 11:00(여름, UTC-7)
@@ -143,7 +143,7 @@ test("model skip memory: a per-day 429 waits until Pacific midnight, a 404 is sk
   assert.deepEqual(createModelSkipMemory({ storage, now: () => now }).filter(["a", "b"]), []);
 
   now = Date.UTC(2026, 6, 2, 7, 1);
-  assert.deepEqual(memory.filter(["a", "b", "c"]), ["a", "c"]);
+  assert.deepEqual(memory.filter(["a", "b", "c"]), ["a", "b", "c"]);
   memory.clear();
   assert.deepEqual(memory.filter(["a", "b"]), ["a", "b"]);
 });

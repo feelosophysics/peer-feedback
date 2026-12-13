@@ -1,18 +1,14 @@
 import {
   DB_NAME,
   DB_VERSION,
-  GATEWAY_BASE_URL_STORAGE,
-  GATEWAY_KEY_STORAGE,
+  LEGACY_LOCAL_KEYS,
   LEGACY_STORES,
   SESSION_BACKUP_STORAGE,
-  STORE_HABIT_RECORDS,
   STORE_KEPT_AUDIO,
   TRANSCRIPT_BACKUP_STORAGE,
-  WEB_SPEECH_PREF_STORAGE,
   MISSION_PREF_STORAGE,
   MY_ROLE_PREF_STORAGE
 } from "./constants.js";
-import { extractGatewayUrlParam, normalizeGatewayBaseUrl } from "./utils.js";
 
 export function idbRequest(req) {
   return new Promise((resolve, reject) => {
@@ -26,15 +22,12 @@ export function openDb() {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = (event) => {
       const db = event.target.result;
-      // 예전 구간 분할 방식의 임시 저장소는 지운다.
+      // 예전 구간 분할 방식의 임시 저장소와 없앤 내 분석 기록은 지운다.
       for (const name of LEGACY_STORES) {
         if (db.objectStoreNames.contains(name)) db.deleteObjectStore(name);
       }
       if (!db.objectStoreNames.contains(STORE_KEPT_AUDIO)) {
         db.createObjectStore(STORE_KEPT_AUDIO, { keyPath: "id" });
-      }
-      if (!db.objectStoreNames.contains(STORE_HABIT_RECORDS)) {
-        db.createObjectStore(STORE_HABIT_RECORDS, { keyPath: "id" });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -57,7 +50,7 @@ export async function clearIdbStore(db, storeName) {
 // ── 내려받기용 녹음 보관 ──
 // 녹음 하나(recId)는 약 14분짜리 녹음 조각(segment) 여러 개로 이뤄지고, 조각마다 timeslice 단위로 나눠 저장한다.
 // 같은 조각(같은 MediaRecorder)의 단위를 순서대로 이으면 재생 가능한 파일 하나가 된다(첫 단위에 머리 정보가 있음).
-// 예전 기록에는 segment가 없어 조각 0으로 읽는다. 사용자가 지울 때까지 남겨 둔다.
+// 예전 기록에는 segment가 없어 조각 0으로 읽는다. 파기하거나 보관 기한이 지나면 지운다.
 export async function saveKeptAudioChunk(db, { recId, seq, segment = 0, segmentStartSec = 0, mime, blob, startedAt, elapsedSec = 0 }) {
   if (!db) return;
   const tx = db.transaction(STORE_KEPT_AUDIO, "readwrite");
@@ -142,64 +135,16 @@ export function recordingFileName(startedAt, mime, part = 0) {
   return `peer-feedback_${stamp}${part > 0 ? `_part${part + 1}` : ""}.${recordingExtension(mime)}`;
 }
 
-export function saveStoredGatewayBaseUrl({ baseUrl, remember }) {
-  const clean = normalizeGatewayBaseUrl(baseUrl);
-  if (!clean) {
-    sessionStorage.removeItem(GATEWAY_BASE_URL_STORAGE);
-    localStorage.removeItem(GATEWAY_BASE_URL_STORAGE);
-    return;
+/** 예전 버전이 남긴 게이트웨이 설정·기억해 둔 키·Chrome 받아적기 설정을 지운다. */
+export function clearLegacyLocalKeys() {
+  for (const key of LEGACY_LOCAL_KEYS) {
+    try {
+      localStorage.removeItem(key);
+      sessionStorage.removeItem(key);
+    } catch {
+      // 저장소를 못 쓰면 지울 것도 없다
+    }
   }
-  if (remember) {
-    localStorage.setItem(GATEWAY_BASE_URL_STORAGE, clean);
-    sessionStorage.removeItem(GATEWAY_BASE_URL_STORAGE);
-  } else {
-    sessionStorage.setItem(GATEWAY_BASE_URL_STORAGE, clean);
-    localStorage.removeItem(GATEWAY_BASE_URL_STORAGE);
-  }
-}
-
-export function saveStoredGatewayConfig({ baseUrl, apiKey, remember }) {
-  const cleanKey = String(apiKey || "").trim();
-  if (!cleanKey) {
-    sessionStorage.removeItem(GATEWAY_KEY_STORAGE);
-    localStorage.removeItem(GATEWAY_KEY_STORAGE);
-  } else if (remember) {
-    localStorage.setItem(GATEWAY_KEY_STORAGE, cleanKey);
-    sessionStorage.removeItem(GATEWAY_KEY_STORAGE);
-  } else {
-    sessionStorage.setItem(GATEWAY_KEY_STORAGE, cleanKey);
-    localStorage.removeItem(GATEWAY_KEY_STORAGE);
-  }
-  saveStoredGatewayBaseUrl({ baseUrl, remember });
-}
-
-export function loadStoredGatewayConfig({ hash = "", search = "" } = {}) {
-  const localKey = localStorage.getItem(GATEWAY_KEY_STORAGE) || "";
-  const sessionKey = sessionStorage.getItem(GATEWAY_KEY_STORAGE) || "";
-  const localUrl = localStorage.getItem(GATEWAY_BASE_URL_STORAGE) || "";
-  const sessionUrl = sessionStorage.getItem(GATEWAY_BASE_URL_STORAGE) || "";
-
-  const remember = localKey ? true : sessionKey ? false : Boolean(localUrl);
-  const fromLoc = extractGatewayUrlParam(hash, search);
-  const baseUrl = fromLoc || localUrl || sessionUrl || "";
-  if (fromLoc) {
-    saveStoredGatewayBaseUrl({ baseUrl: fromLoc, remember });
-  }
-
-  return {
-    baseUrl,
-    apiKey: localKey || sessionKey || "",
-    remember,
-    fromLocation: Boolean(fromLoc),
-    fromLocalKey: Boolean(localKey)
-  };
-}
-
-export function clearStoredGatewayConfig() {
-  sessionStorage.removeItem(GATEWAY_KEY_STORAGE);
-  localStorage.removeItem(GATEWAY_KEY_STORAGE);
-  sessionStorage.removeItem(GATEWAY_BASE_URL_STORAGE);
-  localStorage.removeItem(GATEWAY_BASE_URL_STORAGE);
 }
 
 // ── 진행 중인 대화 백업(localStorage) ──
@@ -233,41 +178,6 @@ export function clearSessionBackup() {
     localStorage.removeItem(TRANSCRIPT_BACKUP_STORAGE); // 예전 형식 백업도 지운다
   } catch {
     // ignore storage errors
-  }
-}
-
-// ── 내 관찰 기록(IndexedDB): 대화마다 나에 대한 관찰만 남긴다 ──
-export async function saveHabitRecord(db, record) {
-  if (!db) return;
-  const tx = db.transaction(STORE_HABIT_RECORDS, "readwrite");
-  await idbRequest(tx.objectStore(STORE_HABIT_RECORDS).put(record));
-}
-
-export async function listHabitRecords(db) {
-  const all = await getAllIdbRecords(db, STORE_HABIT_RECORDS);
-  return all.sort((a, b) => (b.date || 0) - (a.date || 0));
-}
-
-export async function deleteHabitRecord(db, id) {
-  if (!db) return;
-  const tx = db.transaction(STORE_HABIT_RECORDS, "readwrite");
-  await idbRequest(tx.objectStore(STORE_HABIT_RECORDS).delete(id));
-}
-
-/** 녹음 중 Chrome 받아적기를 함께 켤지. 기본은 켬. */
-export function loadWebSpeechPref() {
-  try {
-    return localStorage.getItem(WEB_SPEECH_PREF_STORAGE) !== "off";
-  } catch {
-    return true;
-  }
-}
-
-export function saveWebSpeechPref(enabled) {
-  try {
-    localStorage.setItem(WEB_SPEECH_PREF_STORAGE, enabled ? "on" : "off");
-  } catch {
-    // 저장소를 못 쓰면 이번 탭에서만 적용
   }
 }
 

@@ -1,7 +1,7 @@
 // 대화 돌아보기 지표. 듣는 사람이 덜 애쓰게 말했는지를 몇 갈래로 본다.
 // - 시간 지표(말한 시간, 긴 혼자 말하기, 말 빠르기)는 받아적기 전용 모델의 시각으로 브라우저가 계산한다.
 // - 모델은 질문·헷갈림·되말하기·지시어·용어·피드백처럼 판단이 필요한 줄만 표시하고, 세는 일은 여기서 한다.
-// - 판정 기준 숫자를 박아 두지 않는다: 일어났는지만 보거나, 이 대화 안에서 비교하거나, 내 지난 기록과 비교한다.
+// - 판정 기준 숫자를 박아 두지 않는다: 일어났는지만 보거나, 이 대화 안에서 비교한다.
 // 모두 순수 함수라 DOM 없이 테스트할 수 있다.
 import { TRANSCRIBE_MODEL } from "./constants.js";
 
@@ -11,7 +11,6 @@ export const LONG_TURN_TOP = 0.1;
 /** 상위 10%를 가르려면 발언이 이만큼은 있어야 한다(그보다 적으면 긴 발언을 고르지 않음) */
 const MIN_TURNS_FOR_LONG = 10;
 const MAX_LONG_TURNS = 12;
-const RECORD_VERSION = 2;
 
 const squash = (s) => String(s || "").replace(/\s+/g, "");
 const stripQuotes = (s) => String(s || "").trim().replace(/^["“”'‘’]+|["“”'‘’]+$/g, "");
@@ -339,89 +338,4 @@ export function buildAnalysis(entries, raw = {}, sections = []) {
     roles: normalizeRoles(raw.roles, speakers, { lines, questionCounts: Object.fromEntries(speakers.map((s) => [s, per[s].questions])) }),
     hasObservations
   };
-}
-
-// ── 누적: 대화마다 나에 대한 수치만 남긴다(상대의 발언과 대본은 넣지 않음) ──
-
-export function buildObservationRecord({ id, date = Date.now(), mission = "", analysis, myRole }) {
-  const me = labelOfRole(analysis.roles, myRole);
-  const p = me ? analysis.per[me] : null;
-  if (!p) return null;
-  return {
-    v: RECORD_VERSION,
-    id,
-    date,
-    mission,
-    role: myRole,
-    basis: analysis.time.basis,
-    talkShare: analysis.totalTalk ? p.talk / analysis.totalTalk : null,
-    longTurns: p.longTurns.length,
-    rate: p.rate,
-    questions: p.questions,
-    answered: p.answered,
-    keptTalking: p.keptTalking,
-    stackedTurns: p.stackedTurns,
-    chain: p.chain.length,
-    partnerConfusionsAfterMyLong: p.partnerConfusionsAfterMyLong,
-    paraphrasesByPartner: analysis.speakers.filter((s) => s !== me).reduce((a, s) => a + analysis.per[s].paraphrases, 0),
-    pointFirst: p.pointFirst,
-    pointChecked: p.pointChecked,
-    vagueRefs: p.vagueRefs.length,
-    feedbacks: p.feedbacks,
-    grounded: p.grounded,
-    nextAction: p.nextAction
-  };
-}
-
-/** 새 방식(v2) 기록만 고른다. 이전 방식 기록은 지표가 달라 비교하지 않는다. */
-export function currentRecords(records = []) {
-  return records.filter((r) => r?.v === RECORD_VERSION);
-}
-
-/** 이 대화를 뺀 최근 기록 n개의 말 빠르기 평균(없으면 null) */
-export function pastRate(records = [], excludeId, n = 3) {
-  const rates = currentRecords(records)
-    .filter((r) => r.id !== excludeId && Number.isFinite(r.rate))
-    .sort((a, b) => b.date - a.date)
-    .slice(0, n)
-    .map((r) => r.rate);
-  return rates.length ? { mean: rates.reduce((a, b) => a + b, 0) / rates.length, count: rates.length } : null;
-}
-
-const ratio = (a, b) => (b ? `${a}/${b}` : "-");
-const pct = (x) => (Number.isFinite(x) ? `${Math.round(x * 100)}%` : "-");
-
-function formatDate(ms) {
-  const d = new Date(ms);
-  const p = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-/** 기록 한 줄 요약(화면·내보내기 공용) */
-export function recordSummary(r) {
-  return [
-    `말한 몫 ${pct(r.talkShare)}`,
-    `긴 혼자 말하기 ${r.longTurns}번`,
-    Number.isFinite(r.rate) ? `초당 ${r.rate.toFixed(1)}음절` : "",
-    `답을 받은 질문 ${ratio(r.answered, r.questions)}`,
-    `질문 뒤 말을 이음 ${r.keptTalking}번`,
-    `꼬리질문 최장 ${r.chain}단계`,
-    `내 긴 발언 뒤 상대가 헷갈림 ${r.partnerConfusionsAfterMyLong}번`,
-    r.feedbacks ? `근거를 든 피드백 ${ratio(r.grounded, r.feedbacks)} · 다음 행동까지 ${ratio(r.nextAction, r.feedbacks)}` : ""
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
-
-/** 내 분석 내보내기: 대화별 기록(최근 순). 이전 방식 기록은 개수만 알린다. */
-export function recordsToMarkdown(records = [], { now = Date.now() } = {}) {
-  const cur = currentRecords(records).sort((a, b) => b.date - a.date);
-  const old = records.length - cur.length;
-  const out = [`# 내 대화 돌아보기 기록`, "", `내보낸 날: ${formatDate(now)} · 대화 ${cur.length}번`, ""];
-  if (old > 0) out.push(`이전 방식으로 분석한 대화 ${old}번은 지표가 달라 여기에 넣지 않았습니다.`, "");
-  out.push("판정 기준 숫자 없이, 일어난 횟수와 이 대화 안의 비교만 적었습니다. 긴 혼자 말하기는 그 대화 발언 길이의 상위 10%입니다.", "");
-  for (const r of cur) {
-    out.push(`## ${formatDate(r.date)} · ${r.role}${r.mission ? ` · ${r.mission}` : ""}`, "", `- ${recordSummary(r)}`, "");
-  }
-  return out.join("\n").trimEnd() + "\n";
 }

@@ -2,18 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  buildAnalysis,
-  buildObservationRecord,
-  computeTimeMetrics,
-  currentRecords,
-  keptTalkingAfter,
-  labelOfRole,
-  longestChain,
-  pastRate,
-  recordsToMarkdown,
-  swapRoles
-} from "../src/habits.js";
+import { buildAnalysis, computeTimeMetrics, keptTalkingAfter, labelOfRole, longestChain, swapRoles } from "../src/habits.js";
 import { analyzeConversation } from "../src/pipeline.js";
 import { salvageDraftsFromText } from "../src/utils.js";
 
@@ -148,25 +137,6 @@ test("unlabeled transcripts take speakers from the model's line labels", () => {
   const entries = [{ text: "왜요?" }, { text: "그냥요" }];
   const a = buildAnalysis(entries, { lines: ["1 화자1", "2 화자 2"] }, []);
   assert.deepEqual(a.speakers, ["화자1", "화자2"]);
-});
-
-test("observation records keep only my numbers; old-format records are left out of comparisons", () => {
-  const a = buildAnalysis(timedEntries(), RAW, SECTIONS);
-  const rec = buildObservationRecord({ id: "c1", date: Date.UTC(2026, 11, 12), mission: "M1", analysis: a, myRole: "평가자" });
-  assert.equal(rec.v, 2);
-  assert.equal(rec.questions, 4);
-  assert.equal(rec.paraphrasesByPartner, 0);
-  assert.ok(!JSON.stringify(rec).includes("캐시 레이어")); // 상대 발언은 남기지 않음
-
-  const old = { id: "o1", date: 1, role: "평가자", questions: 3 };
-  const records = [old, rec, { ...rec, id: "c0", date: rec.date - 86400000, rate: 4 }, { ...rec, id: "c-1", date: rec.date - 2 * 86400000, rate: 5 }];
-  assert.equal(currentRecords(records).length, 3);
-  assert.deepEqual(pastRate(records, "c1"), { mean: 4.5, count: 2 });
-  const md = recordsToMarkdown(records, { now: Date.UTC(2026, 11, 13) });
-  assert.match(md, /대화 3번/);
-  assert.match(md, /이전 방식으로 분석한 대화 1번/);
-  assert.match(md, /답을 받은 질문 4\/4/);
-  assert.ok(md.indexOf("2026-12-12") < md.indexOf("2026-12-11")); // 최근이 위
 });
 
 test("analyzeConversation tells the model the long lines; on MAX_TOKENS it keeps the drafts and asks once more", async () => {

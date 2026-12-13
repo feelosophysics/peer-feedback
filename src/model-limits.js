@@ -100,7 +100,8 @@ export function createModelSkipMemory({ storage = globalThis.localStorage, now =
       const kind = classifyLimitError(err);
       if (!kind) return "";
       const map = active();
-      map[model] = { reason: kind, until: kind === "daily" ? nextPacificMidnight(now()) : null };
+      // 없는 모델(404)도 자정까지만 건너뛴다: 화면에 '건너뛰는 모델 잊기'가 없어 영구 기억이면 풀 방법이 없다.
+      map[model] = { reason: kind, until: nextPacificMidnight(now()) };
       writeMap(storage, map);
       return kind;
     },

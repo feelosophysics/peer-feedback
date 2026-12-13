@@ -1,8 +1,8 @@
-// 대화 돌아보기 탭: 시간·듣는 사람 부담·질문 흐름·용어 맞추기·피드백 질 다섯 갈래의 지표, 대본, 누적 기록.
-// 지표마다 무엇과 견준 값인지(일어남·대화 안·내 기록·모델 판단) 꼬리표를 단다. 해석 문장은 사실만 쓴다.
+// 대화 돌아보기 탭: 시간·듣는 사람 부담·질문 흐름·용어 맞추기·피드백 질 다섯 갈래의 지표와 대본.
+// 지표마다 무엇과 견준 값인지(일어남·대화 안·모델 판단) 꼬리표를 단다. 해석 문장은 사실만 쓴다.
 // 모델이나 대본에서 온 글자는 모두 textContent로만 넣는다.
 import { formatSeconds } from "./metrics.js";
-import { currentRecords, labelOfRole, pastRate, recordSummary } from "./habits.js";
+import { labelOfRole } from "./habits.js";
 import { formatLabeledLine } from "./transcript.js";
 import { transcriptRows } from "./pipeline.js";
 
@@ -37,7 +37,6 @@ export function renderMyRoleToggle(myRole, onChange) {
 const KIND = {
   event: { cls: "rf-k-event", text: "일어남", title: "기준 숫자 없이 일어났는지만 봐요" },
   within: { cls: "rf-k-within", text: "대화 안", title: "이 대화 안에서 견준 값이에요" },
-  mine: { cls: "rf-k-mine", text: "내 기록", title: "내 지난 대화와 견준 값이에요" },
   model: { cls: "rf-k-model", text: "모델 판단", title: "모델이 고른 줄이라 틀릴 수 있어요. 인용으로 확인해 주세요" }
 };
 
@@ -140,7 +139,7 @@ function confusionMap(analysis, me) {
 
 /**
  * 돌아보기 탭 전체를 그린다.
- * view = { analysis(buildAnalysis 결과), roles, myRole, records(내 기록), jobId, partial, onMyRoleChange }
+ * view = { analysis(buildAnalysis 결과), roles, myRole, partial, onMyRoleChange }
  */
 export function renderReflectionView(container, view) {
   container.innerHTML = "";
@@ -217,18 +216,19 @@ export function renderReflectionView(container, view) {
       notes: [P.questions ? "상대가 답하기 전에 같은 차례에서 내가 말을 더 이은 질문" : "이번 대화에 내 질문이 없었어요"]
     })
   );
-  const past = pastRate(view.records, view.jobId);
+  // 내 지난 기록을 남기지 않으므로 같은 대화의 상대와 견준다.
+  const otherRate = O && Number.isFinite(O.rate) ? O.rate : null;
   s2.grid.appendChild(
     card({
       label: "말 빠르기",
-      kinds: ["mine"],
+      kinds: ["within"],
       value: Number.isFinite(P.rate) ? `초당 ${P.rate.toFixed(1)}음절` : "-",
       notes: [
         !Number.isFinite(P.rate)
           ? "시각을 믿을 수 있는 구간이 부족해 계산하지 않았어요"
-          : past
-            ? `내 지난 ${past.count}번 평균 ${past.mean.toFixed(1)}음절${P.rate > past.mean ? "보다 빠름" : P.rate < past.mean ? "보다 느림" : "과 같음"}`
-            : "비교할 내 지난 기록이 아직 없어요",
+          : otherRate !== null
+            ? `상대 초당 ${otherRate.toFixed(1)}음절${P.rate > otherRate ? "보다 빠름" : P.rate < otherRate ? "보다 느림" : "과 같음"}`
+            : "견줄 상대의 말 빠르기를 계산하지 못했어요",
         Number.isFinite(P.rate) ? "한글 음절만 세고, 차례 안의 짧은 쉼은 포함해요" : ""
       ],
       ref: "참고: 서울 화자 자연 발화는 쉼 포함 초당 약 4.0–4.2음절, 쉼 빼면 약 4.5–4.8음절이에요(세대마다 달라요)."
@@ -365,24 +365,6 @@ export function renderTranscriptView(container, { entries, sections = [], onSwap
     const li = makeEl("li", "transcript-line", formatLabeledLine(row.entry));
     li.value = row.number;
     list.appendChild(li);
-  }
-  container.appendChild(list);
-}
-
-/** 내 기록: 새 방식 기록을 대화마다 한 줄로(최근 순). 이전 방식 기록은 개수만 알린다. */
-export function renderHistory(container, records = []) {
-  container.innerHTML = "";
-  const cur = currentRecords(records).sort((a, b) => b.date - a.date);
-  const old = records.length - cur.length;
-  if (cur.length === 0) {
-    container.appendChild(makeEl("p", "help-text", old ? `이전 방식으로 분석한 대화 ${old}번은 지표가 달라 보여 드리지 않아요.` : "아직 저장된 내 분석이 없어요."));
-    return;
-  }
-  container.appendChild(makeEl("p", "refl-fact", `분석한 대화 ${cur.length}번${old ? ` (이전 방식 ${old}번은 빼고)` : ""}`));
-  const list = makeEl("ul", "history-list");
-  for (const r of cur.slice(0, 10)) {
-    const d = new Date(r.date);
-    list.appendChild(makeEl("li", "", `${d.getMonth() + 1}/${d.getDate()} ${r.role} — ${recordSummary(r)}`));
   }
   container.appendChild(list);
 }
