@@ -7,6 +7,8 @@ import { callGeminiWithFallback, geminiModelCandidates, prepareGeminiAudio } fro
 import { callLLMWithFallback, runGatewayDiagnostics } from "./provider-openai.js";
 import { createModelSkipMemory } from "./model-limits.js";
 import { transcribeWithDedicatedModel } from "./provider-transcribe.js";
+import { raceGemini } from "./gemini-race.js";
+import { GEMINI_THINKING_LEVELS } from "./constants.js";
 
 let skipMemory = null;
 /** 하루 한도·없는 모델을 건너뛰는 기억(이 브라우저에 하나). 저장소가 없는 환경이면 null */
@@ -27,8 +29,24 @@ export function canTranscribeAudio(config) {
 }
 
 /** 프롬프트로 JSON 글을 받는다. 돌려주는 값: { modelId, text, finishReason } */
-export async function generateJson({ config, prompt, signal, onLog, onModelUsed, onTiming = null }) {
+export async function generateJson({ config, prompt, signal, onLog, onModelUsed, onTiming = null, onPartial = null }) {
   const provider = providerOf(config);
+  // 자동 모델이면 스트리밍으로 받으며 늦는 모델을 기다리지 않고 다음 모델도 겹쳐 보낸다(gemini-race.js).
+  if (provider === "gemini" && (!config.selectedModel || config.selectedModel === "auto")) {
+    return await raceGemini({
+      apiKey: config.apiKey,
+      models: geminiModelCandidates({ task: "analysis" }),
+      prompt,
+      json: true,
+      thinkingLevels: GEMINI_THINKING_LEVELS,
+      signal,
+      onLog,
+      onModelUsed,
+      onPartial,
+      onTiming,
+      skipMemory: modelSkipMemory()
+    });
+  }
   if (provider === "gemini") {
     return await callGeminiWithFallback({
       apiKey: config.apiKey,

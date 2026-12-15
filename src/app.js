@@ -41,6 +41,7 @@ import { createQrKeySession } from "./qr-key.js";
 import { createQrKeyController } from "./qr-key-ui.js";
 import { createDataLease } from "./data-lease.js";
 import { createTabAlert } from "./tab-alert.js";
+import { partialDraftTexts } from "./gemini-race.js";
 import { renderReflectionView, renderSegmentList, renderTranscriptView } from "./reflection-view.js";
 import {
   addAuditLog,
@@ -716,6 +717,7 @@ async function analyzeAndShow() {
   const { entries, unlabeled } = state.transcript;
   showProcessActions();
   setAnalysisStep(`대본 ${entries.length}줄로 쓰는 중…`, "is-working");
+  showDraftPreview();
   const timing = ensureTiming(job);
   markPhase(timing, "analysis", "start");
   persistJob();
@@ -729,7 +731,7 @@ async function analyzeAndShow() {
         unlabeled,
         mission: jobMission(),
         onLog: hooks.onLog,
-        generate: (prompt) => generateJson({ config: getConfig(), prompt, ...hooks })
+        generate: (prompt) => generateJson({ config: getConfig(), prompt, ...hooks, onPartial: showDraftPreview })
       });
       job.result = { ...res, createdAt: Date.now() };
       markPhase(timing, "analysis", "end", Date.now(), { ok: true });
@@ -741,6 +743,7 @@ async function analyzeAndShow() {
         state.stoppedAt = null;
       }
       persistJob();
+      showDraftPreview();
       showResult({ fresh: true });
       tabAlert.notify("done");
     });
@@ -753,10 +756,28 @@ async function analyzeAndShow() {
       markPhase(timing, "analysis", "end", Date.now(), { ok: false });
       persistJob();
     }
+    showDraftPreview();
     showProcessActions({ retryAnalysis: true, webLlm: true });
     tabAlert.notify("attention");
     renderTiming({ showOnProcess: true });
   }
+}
+
+/** 초안을 쓰는 동안 흘러온 글을 처리 화면에 보여 준다. 빈 값이면 감춘다. */
+function showDraftPreview(raw = "") {
+  const texts = raw ? partialDraftTexts(raw) : [];
+  el.draftPreview.classList.toggle("hidden", texts.length === 0);
+  el.draftPreview.replaceChildren(
+    ...texts.map((t, i) => {
+      const sec = document.createElement("section");
+      const h = document.createElement("h4");
+      h.textContent = `초안 ${i + 1} 쓰는 중`;
+      const p = document.createElement("div");
+      p.textContent = t;
+      sec.append(h, p);
+      return sec;
+    })
+  );
 }
 
 // ── 결과 화면 ──

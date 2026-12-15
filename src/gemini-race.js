@@ -1,0 +1,295 @@
+// 초안·분석 호출을 스트리밍으로 받으며, 붐벼서 응답이 늦는 모델을 오래 기다리지 않는다.
+// - 서버가 503을 1–3분 붙잡았다 돌려주는 일이 있어(2026-12-15 로그), "응답이 흘러오기 시작했는가"로 살아 있는지 본다.
+// - 앞 모델이 HEDGE_MS 동안 아무것도 보내지 않으면 다음 모델에도 같은 요청을 보낸다(시차 겹쳐 보내기).
+//   먼저 흘러오기 시작한 모델을 남기고 나머지는 취소한다. 품질 순서(앞 모델 우선)를 지키려고 한꺼번에 보내지 않는다.
+// - 생각 중에는 글이 오지 않으므로 생각 요약(includeThoughts)도 살아 있다는 신호로 받는다. 거부하면 빼고 다시 보낸다.
+// - 취소한 요청도 하루 한도에 센다(정리 한 번에 최대 모델 수만큼).
+import { GEMINI_API_ROOT, buildGeminiRequest } from "./provider-gemini.js";
+import { classifyLimitError } from "./model-limits.js";
+import { usageOfGenerate } from "./timing.js";
+
+export const HEDGE_MS = 15000; // 이만큼 아무 응답이 없으면 다음 모델도 함께 보낸다
+export const FIRST_CHUNK_MAX_MS = 90000; // 이만큼 아무 응답이 없으면 그 모델은 실패로 본다
+export const STALL_MS = 60000; // 흘러오다 이만큼 멈추면 실패로 본다
+
+/** SSE 본문을 읽어 data 줄의 JSON을 차례로 넘긴다. */
+export async function readSseJson(body, onJson) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  const flush = (block) => {
+    const data = block
+      .split(/\r?\n/)
+      .filter((l) => l.startsWith("data:"))
+      .map((l) => l.slice(5).trim())
+      .join("");
+    if (data && data !== "[DONE]") onJson(JSON.parse(data));
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let i;
+    while ((i = buf.search(/\r?\n\r?\n/)) >= 0) {
+      const m = buf.slice(i).match(/^\r?\n\r?\n/);
+      flush(buf.slice(0, i));
+      buf = buf.slice(i + m[0].length);
+    }
+  }
+  if (buf.trim()) flush(buf);
+}
+
+function httpError(status, message, extra = {}) {
+  const err = new Error(`HTTP ${status}: ${message}`);
+  return Object.assign(err, { status, serverMessage: message, ...extra });
+}
+
+async function readHttpError(res) {
+  const raw = await res.text().catch(() => "");
+  let message = raw.slice(0, 260);
+  let reason = "";
+  let quotaIds = [];
+  try {
+    const data = JSON.parse(raw);
+    const e = Array.isArray(data) ? data[0]?.error : data?.error;
+    message = e?.message || message;
+    const details = e?.details || [];
+    reason = details.map((d) => d.reason).filter(Boolean).join(",");
+    quotaIds = details
+      .flatMap((d) => (Array.isArray(d.violations) ? d.violations : []))
+      .map((v) => [v.quotaId, v.quotaMetric].filter(Boolean).join(" "))
+      .filter(Boolean);
+  } catch {
+    // 본문이 JSON이 아니면 앞부분만
+  }
+  return httpError(res.status, message, { reason, quotaIds });
+}
+
+/**
+ * 한 모델에 스트리밍으로 보낸다. onChunk(kind: "thought" | "text")는 무엇이든 받을 때마다 불린다.
+ * 돌려주는 값: { text, finishReason, usage }
+ */
+export async function streamGenerate({ apiKey, model, body, signal, onChunk, fetchImpl = fetch }) {
+  const res = await fetchImpl(`${GEMINI_API_ROOT}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
+    method: "POST",
+    headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal
+  });
+  if (!res.ok) throw await readHttpError(res);
+  let text = "";
+  let finishReason = "";
+  let usage = null;
+  await readSseJson(res.body, (json) => {
+    if (json?.error) throw httpError(json.error.code || 500, json.error.message || "stream error");
+    if (json?.promptFeedback?.blockReason) throw new Error(`Gemini가 요청을 거절했습니다 (${json.promptFeedback.blockReason}).`);
+    const cand = json?.candidates?.[0];
+    for (const p of cand?.content?.parts || []) {
+      if (typeof p.text !== "string") continue;
+      if (p.thought) onChunk?.("thought", p.text);
+      else {
+        text += p.text;
+        onChunk?.("text", text);
+      }
+    }
+    if (cand?.finishReason) finishReason = cand.finishReason;
+    usage = usageOfGenerate(json) || usage;
+  });
+  if (!text.trim()) throw new Error(`Gemini 응답에 글이 없습니다 (${finishReason || "empty"}).`);
+  return { text, finishReason, usage };
+}
+
+const isKeyError = (err) =>
+  /API_KEY_INVALID/.test(err.reason || "") || (err.status === 400 && /api key/i.test(err.message)) || err.status === 403;
+const isThoughtsRejection = (err) => err.status === 400 && /thought|thinking/i.test(String(err.serverMessage || err.message || ""));
+
+/**
+ * 모델들을 시차를 두고 겹쳐 보내, 먼저 흘러오기 시작한 모델의 결과를 받는다.
+ * onPartial(text): 남은 모델이 쓰는 중인 글(초안 미리 보기용).
+ * 돌려주는 값: { modelId, text, finishReason }
+ */
+export async function raceGemini({
+  apiKey,
+  models,
+  prompt,
+  json = true,
+  thinkingLevels = {},
+  signal,
+  onLog,
+  onModelUsed,
+  onPartial,
+  onTiming = null,
+  skipMemory = null,
+  hedgeMs = HEDGE_MS,
+  firstChunkMaxMs = FIRST_CHUNK_MAX_MS,
+  stallMs = STALL_MS,
+  tickMs = 1000,
+  now = () => Date.now(),
+  fetchImpl = fetch
+}) {
+  if (!apiKey) throw new Error("Gemini 키를 먼저 넣어 주세요.");
+  const usable = skipMemory ? skipMemory.filter(models) : [...models];
+  const errors = models.filter((m) => !usable.includes(m)).map((m) => `${m}: 오늘 한도를 다 썼거나 쓸 수 없는 모델 (건너뜀)`);
+  if (usable.length === 0) throw Object.assign(new Error(`쓸 수 있는 모델이 없어요.\n- ${errors.join("\n- ")}`), { allModelsFailed: true });
+
+  return await new Promise((resolve, reject) => {
+    const queue = [...usable];
+    const lanes = new Map(); // model → { ctrl, startedAt, alive, lastAt, noThoughts }
+    let leader = null;
+    let settled = false;
+    let hedgeTimer = null;
+    const noThoughts = new Set();
+
+    const finish = (fn, v) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hedgeTimer);
+      clearInterval(watch);
+      signal?.removeEventListener?.("abort", onAbort);
+      for (const lane of lanes.values()) lane.ctrl.abort();
+      fn(v);
+    };
+    function onAbort() {
+      finish(reject, signal.reason ?? new DOMException("Aborted", "AbortError"));
+    }
+    if (signal?.aborted) return onAbort();
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+
+    const failAll = () => {
+      const err = new Error(`Gemini 모델 호출에 모두 실패했습니다.\n- ${errors.join("\n- ")}`);
+      err.allModelsFailed = true;
+      finish(reject, err);
+    };
+
+    // 다음 모델을 띄운다. 띄울 모델이 없고 달리는 모델도 없으면 실패.
+    function launchNext() {
+      clearTimeout(hedgeTimer);
+      if (settled || leader) return;
+      const model = queue.shift();
+      if (!model) {
+        if (lanes.size === 0) failAll();
+        return;
+      }
+      startLane(model);
+      if (queue.length) {
+        hedgeTimer = setTimeout(() => {
+          if (settled || leader) return;
+          onLog?.(`${Math.round(hedgeMs / 1000)}초 동안 응답이 없어 ${queue[0]}에도 함께 보냅니다.`, "info");
+          launchNext();
+        }, hedgeMs);
+      }
+    }
+
+    function dropLane(model, why, { requeue = false, record = true } = {}) {
+      const lane = lanes.get(model);
+      if (!lane) return;
+      lanes.delete(model);
+      lane.dropped = true;
+      lane.ctrl.abort();
+      if (record) onTiming?.({ kind: "server", model, ms: now() - lane.startedAt, ok: false, status: why });
+      if (requeue) queue.push(model);
+    }
+
+    function startLane(model) {
+      const ctrl = new AbortController();
+      const lane = { ctrl, startedAt: now(), alive: false, lastAt: now(), dropped: false };
+      lanes.set(model, lane);
+      const thinkingLevel = thinkingLevels?.[model] || "";
+      const body = buildGeminiRequest({ prompt, json, thinkingLevel });
+      if (!noThoughts.has(model)) {
+        body.generationConfig.thinkingConfig = { ...(body.generationConfig.thinkingConfig || {}), includeThoughts: true };
+      }
+      const onChunk = (kind, text) => {
+        if (lane.dropped || settled) return;
+        lane.lastAt = now();
+        if (!lane.alive) {
+          lane.alive = true;
+          onLog?.(`${model} 응답이 흘러오기 시작했어요 (${Math.round((now() - lane.startedAt) / 1000)}초${kind === "thought" ? " · 생각 중" : ""})`, "info");
+          if (!leader) {
+            leader = model;
+            clearTimeout(hedgeTimer);
+            for (const other of [...lanes.keys()]) {
+              if (other === model) continue;
+              onLog?.(`${model}가 먼저 응답해 ${other} 요청을 취소합니다.`, "info");
+              dropLane(other, "늦어 취소", { requeue: true });
+            }
+          }
+        }
+        if (kind === "text" && leader === model) onPartial?.(text);
+      };
+      streamGenerate({ apiKey, model, body, signal: ctrl.signal, onChunk, fetchImpl }).then(
+        (res) => {
+          if (lane.dropped || settled) return;
+          lanes.delete(model);
+          onTiming?.({ kind: "server", model, ms: now() - lane.startedAt, ok: true, tokens: res.usage });
+          if (res.finishReason === "MAX_TOKENS") onLog?.(`${model}: 응답이 길이 한도에서 잘렸습니다.`, "warn");
+          onModelUsed?.(model);
+          finish(resolve, { modelId: model, text: res.text, finishReason: res.finishReason });
+        },
+        (err) => {
+          if (lane.dropped || settled) return;
+          lanes.delete(model);
+          if (err.name === "AbortError") return;
+          if (isKeyError(err)) {
+            finish(reject, new Error(`Gemini 키를 쓸 수 없어요. 키를 다시 연결해 주세요. (${err.message})`));
+            return;
+          }
+          if (!noThoughts.has(model) && isThoughtsRejection(err)) {
+            noThoughts.add(model);
+            onLog?.(`${model}: 생각 요약을 받지 않아 빼고 다시 보냅니다.`, "warn");
+            startLane(model);
+            return;
+          }
+          onTiming?.({ kind: "server", model, ms: now() - lane.startedAt, ok: false, status: err.status ?? "error" });
+          const limit = skipMemory ? skipMemory.remember(model, err) : classifyLimitError(err);
+          errors.push(`${model}: ${err.status ? `HTTP ${err.status} · ${String(err.serverMessage || "").slice(0, 120)}` : err.message}`);
+          onLog?.(`${model} 실패(${err.status ? `HTTP ${err.status}` : err.message})${limit === "daily" ? " · 오늘 한도 다 씀" : ""}`, "warn");
+          if (leader === model) leader = null;
+          launchNext();
+        }
+      );
+    }
+
+    // 살아 있는지 감시: 처음 응답이 너무 늦거나, 흘러오다 멈추면 실패로 보고 다음으로.
+    const watch = setInterval(() => {
+      if (settled) return;
+      const t = now();
+      for (const [model, lane] of [...lanes.entries()]) {
+        const silentFor = t - lane.lastAt;
+        if (!lane.alive && silentFor >= firstChunkMaxMs) {
+          errors.push(`${model}: ${Math.round(firstChunkMaxMs / 1000)}초 동안 응답 없음`);
+          onLog?.(`${model}: ${Math.round(firstChunkMaxMs / 1000)}초 동안 응답이 없어 끊습니다.`, "warn");
+          dropLane(model, "응답 없음");
+          launchNext();
+        } else if (lane.alive && silentFor >= stallMs) {
+          errors.push(`${model}: 응답이 ${Math.round(stallMs / 1000)}초 멈춤`);
+          onLog?.(`${model}: 응답이 ${Math.round(stallMs / 1000)}초 멈춰 끊습니다.`, "warn");
+          dropLane(model, "멈춤");
+          if (leader === model) leader = null;
+          launchNext();
+        }
+      }
+    }, tickMs);
+
+    launchNext();
+  });
+}
+
+/** 쓰는 중인 JSON에서 초안 글(drafts[].text)을 꺼낸다. 닫히지 않은 마지막 글도 꺼낸다. */
+export function partialDraftTexts(raw) {
+  const start = String(raw || "").indexOf('"drafts"');
+  if (start < 0) return [];
+  const out = [];
+  const re = /"text"\s*:\s*"((?:[^"\\]|\\.)*)("?)/g;
+  re.lastIndex = start;
+  let m;
+  while ((m = re.exec(raw)) && out.length < 2) {
+    const body = m[1].replace(/\\(u[0-9a-fA-F]{0,3})?$/, "");
+    try {
+      out.push(JSON.parse(`"${body}"`));
+    } catch {
+      out.push(body);
+    }
+  }
+  return out;
+}

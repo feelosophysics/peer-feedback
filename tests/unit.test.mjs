@@ -112,9 +112,10 @@ test("error helpers and formatters behave consistently", () => {
   assert.equal(escapeHtml('<script>"x"</script>'), "&lt;script&gt;&quot;x&quot;&lt;/script&gt;");
 });
 
-test("drafts default to a warm tone and an unpadded length capped at 1800 chars", () => {
+test("drafts default to a factual tone and an unpadded length capped at 1800 chars", () => {
   const { system } = buildFullAnalysisPrompt({ numberedTranscript: "[1] 화자1: 안녕하세요" });
-  assert.match(system, /다정한 대화체/);
+  assert.match(system, /감상이 아니라 사실을 씁니다/);
+  assert.match(system, /그 사실에 기대어 솔직하게 감탄해도 됩니다/);
   assert.match(system, /분량을 채우지 않습니다/);
   assert.match(system, /공백 포함 1800자를 넘지 않게/);
   assert.doesNotMatch(system, /\[사용자 요청/); // 처음 분석에는 자유 요청이 없다
@@ -604,7 +605,7 @@ test("buildWebLlmPrompt makes one paste-ready message with context, rules, answe
   assert.equal(typeof msg, "string");
   assert.match(msg, /대면 동료평가 대화/);
   assert.match(msg, /목소리로 구분해 붙인 것/);
-  assert.match(msg, /다정한 대화체/);
+  assert.match(msg, /정중한 해요체/);
   assert.match(msg, /1800자/);
   assert.match(msg, /화자1 → 화자2 피드백 초안/);
   assert.match(msg, /text 코드 블록/);
@@ -616,7 +617,7 @@ test("buildWebLlmPrompt makes one paste-ready message with context, rules, answe
 
   const unlabeled = buildWebLlmPrompt({ numberedTranscript: "[1] 안녕하세요", unlabeled: true });
   assert.match(unlabeled, /화자 표시가 없습니다/);
-  assert.match(unlabeled, /다정한 대화체/);
+  assert.match(unlabeled, /정중한 해요체/);
 });
 
 // ── 화자 라벨 대본 인식 · 키 없이 계산하는 대화 돌아보기 · 녹음 보관 ──

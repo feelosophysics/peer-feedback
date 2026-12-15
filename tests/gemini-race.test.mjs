@@ -1,0 +1,150 @@
+// 초안·분석 겹쳐 보내기: 늦는 모델을 기다리지 않고, 먼저 흘러오기 시작한 모델을 쓴다.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { partialDraftTexts, raceGemini, readSseJson } from "../src/gemini-race.js";
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const sse = (obj) => `data: ${JSON.stringify(obj)}\n\n`;
+const part = (text, thought = false) => ({ candidates: [{ content: { parts: [{ text, ...(thought ? { thought: true } : {}) }] } }] });
+
+/** 모델별 시나리오: { delay, status } 이면 delay 뒤 HTTP 오류, { chunks: [[ms, obj]...] } 이면 스트림 */
+function fakeFetch(plan, calls) {
+  return async (url, { body, signal }) => {
+    const model = decodeURIComponent(url.match(/models\/([^:]+):/)[1]);
+    calls.push({ model, body: JSON.parse(body) });
+    const p = plan[model];
+    const abortable = (ms) =>
+      new Promise((res, rej) => {
+        const t = setTimeout(res, ms);
+        signal.addEventListener("abort", () => {
+          clearTimeout(t);
+          rej(new DOMException("Aborted", "AbortError"));
+        });
+      });
+    if (p.status) {
+      await abortable(p.delay);
+      return { ok: false, status: p.status, text: async () => JSON.stringify({ error: { message: "high demand" } }), headers: { get: () => null } };
+    }
+    const enc = new TextEncoder();
+    const stream = new ReadableStream({
+      async start(ctrl) {
+        try {
+          for (const [ms, obj] of p.chunks) {
+            await abortable(ms);
+            ctrl.enqueue(enc.encode(sse(obj)));
+          }
+          ctrl.close();
+        } catch (e) {
+          ctrl.error(e);
+        }
+      }
+    });
+    return { ok: true, status: 200, body: stream };
+  };
+}
+
+const opts = { apiKey: "k", prompt: "p", hedgeMs: 40, firstChunkMaxMs: 400, stallMs: 400, tickMs: 10 };
+
+test("a slow-failing first model does not block: the hedged second model wins and the first is cancelled", async () => {
+  const calls = [];
+  const logs = [];
+  const partials = [];
+  const res = await raceGemini({
+    ...opts,
+    models: ["m1", "m2", "m3"],
+    onLog: (m) => logs.push(m),
+    onPartial: (t) => partials.push(t),
+    fetchImpl: fakeFetch(
+      {
+        m1: { delay: 5000, status: 503 }, // 서버가 오래 붙잡았다 실패
+        m2: { chunks: [[10, part("생각", true)], [10, part('{"drafts":[{"text":"안')], [10, part('녕"}]}')]] },
+        m3: { chunks: [[10, part("{}")]] }
+      },
+      calls
+    )
+  });
+  assert.equal(res.modelId, "m2");
+  assert.equal(res.text, '{"drafts":[{"text":"안녕"}]}');
+  assert.deepEqual(calls.map((c) => c.model), ["m1", "m2"]); // m2가 살아 있어 m3은 보내지 않음
+  assert.equal(calls[0].body.generationConfig.thinkingConfig.includeThoughts, true);
+  assert.ok(logs.some((l) => /m2가 먼저 응답해 m1 요청을 취소/.test(l)));
+  assert.equal(partialDraftTexts(partials.at(-1))[0], "안녕");
+});
+
+test("the first model keeps its turn when it starts streaming before the hedge time", async () => {
+  const calls = [];
+  const res = await raceGemini({
+    ...opts,
+    models: ["m1", "m2"],
+    fetchImpl: fakeFetch({ m1: { chunks: [[5, part("생각", true)], [100, part("{}")]] }, m2: { chunks: [[1, part("{}")]] } }, calls)
+  });
+  assert.equal(res.modelId, "m1");
+  assert.deepEqual(calls.map((c) => c.model), ["m1"]);
+});
+
+test("a quick failure moves on at once, and all failing reports every model", async () => {
+  const calls = [];
+  const res = await raceGemini({
+    ...opts,
+    models: ["m1", "m2"],
+    fetchImpl: fakeFetch({ m1: { delay: 1, status: 503 }, m2: { chunks: [[1, part("{}")]] } }, calls)
+  });
+  assert.equal(res.modelId, "m2");
+
+  await assert.rejects(
+    raceGemini({ ...opts, models: ["m1", "m2"], fetchImpl: fakeFetch({ m1: { delay: 1, status: 503 }, m2: { delay: 1, status: 500 } }, []) }),
+    (err) => err.allModelsFailed && /m1: HTTP 503/.test(err.message) && /m2: HTTP 500/.test(err.message)
+  );
+});
+
+test("a silent model is cut after the first-chunk limit; a leader that stalls hands over", async () => {
+  const res = await raceGemini({
+    ...opts,
+    models: ["m1", "m2"],
+    hedgeMs: 10000, // 겹쳐 보내기 없이 응답 없음 한도만으로 넘어가는지
+    fetchImpl: fakeFetch({ m1: { chunks: [[5000, part("{}")]] }, m2: { chunks: [[1, part("{}")]] } }, [])
+  });
+  assert.equal(res.modelId, "m2");
+
+  const stalled = await raceGemini({
+    ...opts,
+    models: ["m1", "m2"],
+    fetchImpl: fakeFetch({ m1: { chunks: [[1, part("생각", true)], [5000, part("{}")]] }, m2: { chunks: [[1, part("{}")]] } }, [])
+  });
+  assert.equal(stalled.modelId, "m2");
+});
+
+test("a model that rejects thought summaries is resent without them", async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    if (body.generationConfig.thinkingConfig?.includeThoughts) {
+      return { ok: false, status: 400, text: async () => JSON.stringify({ error: { message: "includeThoughts is not supported" } }) };
+    }
+    return fakeFetch({ m1: { chunks: [[1, part("{}")]] } }, [])(url, init);
+  };
+  const res = await raceGemini({ ...opts, models: ["m1"], fetchImpl });
+  assert.equal(res.modelId, "m1");
+  assert.equal(calls.length, 2);
+});
+
+test("SSE reader joins events split across reads", async () => {
+  const enc = new TextEncoder();
+  const text = sse({ a: 1 }) + sse({ a: 2 });
+  const stream = new ReadableStream({
+    start(c) {
+      c.enqueue(enc.encode(text.slice(0, 7)));
+      c.enqueue(enc.encode(text.slice(7)));
+      c.close();
+    }
+  });
+  const got = [];
+  await readSseJson(stream, (j) => got.push(j.a));
+  assert.deepEqual(got, [1, 2]);
+});
+
+test("partial draft texts are read from unfinished JSON", () => {
+  assert.deepEqual(partialDraftTexts('{"drafts":[{"from":"화자1","text":"줄1\\n줄2"},{"text":"쓰는 중\\'), ["줄1\n줄2", "쓰는 중"]);
+  assert.deepEqual(partialDraftTexts('{"roles":[]'), []);
+});
