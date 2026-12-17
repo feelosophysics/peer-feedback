@@ -64,7 +64,7 @@ node server.mjs
 
 `http://localhost:8765`가 열립니다. 테스트는 `node --test tests/*.test.mjs`.
 
-받아적기는 `gemini-transcribe-1`을 먼저 쓰고, 초안·분석은 일반 Gemini 모델이 한 번에 씁니다. 붐비거나 한도에 걸리면 다른 모델로 넘어갑니다. 모델 순서와 재시도 규칙은 `src/provider-gemini.js`에 있습니다.
+받아적기는 `gemini-transcribe-1`을 먼저 쓰고, 초안·분석은 일반 Gemini 모델이 한 번에 씁니다. 붐비거나 한도에 걸리면 다른 모델로 넘어갑니다. 모델 순서는 `src/constants.js`, 초안·분석의 재시도 규칙은 `src/gemini-race.js`, 받아적기의 재시도 규칙은 `src/provider-transcribe.js`에 있습니다.
 
 QR 생성에 [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 1.4.4(MIT)를 `vendor/qrcode.js`로 함께 둡니다.
 

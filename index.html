@@ -49,6 +49,11 @@
 
       <button id="btnStartRec" class="btn-cta" type="button">녹음 시작</button>
       <p id="consentNote" class="fine center consent-note"></p>
+
+      <button id="btnChangelog" class="changelog-row" type="button" aria-haspopup="dialog">
+        <span class="changelog-text"><small>최근 업데이트 · <span id="changelogDate"></span></small><b id="changelogLatest"></b></span>
+        <span class="changelog-arrow" aria-hidden="true">›</span>
+      </button>
     </main>
 
     <!-- 2. 녹음 중 -->
@@ -276,6 +281,15 @@
     </div>
 
     <p id="qrKeyStatus" class="qr-key-status" aria-live="polite"></p>
+  </dialog>
+
+  <!-- 업데이트 내역: 내용은 src/changelog.js -->
+  <dialog id="changelogDialog" class="sheet-dialog changelog-dialog" aria-labelledby="changelogTitle">
+    <form method="dialog" class="sheet-close">
+      <button class="icon-btn" type="submit" aria-label="닫기">✕</button>
+    </form>
+    <h2 id="changelogTitle" class="sheet-title">업데이트 내역</h2>
+    <div id="changelogList" class="changelog-list" tabindex="0" role="region" aria-labelledby="changelogTitle"></div>
   </dialog>
 
   <!-- 녹음 끝내기 확인: 실수로 끝내면 되돌릴 수 없고, 곧장 정리(모델 호출)가 시작된다 -->

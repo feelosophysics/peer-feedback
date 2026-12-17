@@ -8,7 +8,7 @@ import { callLLMWithFallback, runGatewayDiagnostics } from "./provider-openai.js
 import { createModelSkipMemory } from "./model-limits.js";
 import { transcribeWithDedicatedModel } from "./provider-transcribe.js";
 import { raceGemini } from "./gemini-race.js";
-import { GEMINI_THINKING_LEVELS } from "./constants.js";
+import { GEMINI_ANALYSIS_THINKING_LEVELS } from "./constants.js";
 
 let skipMemory = null;
 /** 하루 한도·없는 모델을 건너뛰는 기억(이 브라우저에 하나). 저장소가 없는 환경이면 null */
@@ -38,7 +38,7 @@ export async function generateJson({ config, prompt, signal, onLog, onModelUsed,
       models: geminiModelCandidates({ task: "analysis" }),
       prompt,
       json: true,
-      thinkingLevels: GEMINI_THINKING_LEVELS,
+      thinkingLevels: GEMINI_ANALYSIS_THINKING_LEVELS,
       signal,
       onLog,
       onModelUsed,
@@ -53,6 +53,7 @@ export async function generateJson({ config, prompt, signal, onLog, onModelUsed,
       models: geminiModelCandidates({ ...config, task: "analysis" }),
       prompt,
       json: true,
+      thinkingLevels: GEMINI_ANALYSIS_THINKING_LEVELS,
       signal,
       onLog,
       onModelUsed,

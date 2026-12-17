@@ -42,6 +42,7 @@ import { createQrKeyController } from "./qr-key-ui.js";
 import { createDataLease } from "./data-lease.js";
 import { createTabAlert } from "./tab-alert.js";
 import { partialDraftTexts } from "./gemini-race.js";
+import { setupChangelog } from "./changelog-view.js";
 import { renderReflectionView, renderSegmentList, renderTranscriptView } from "./reflection-view.js";
 import {
   addAuditLog,
@@ -1149,6 +1150,7 @@ function bindEvents() {
 
   // 처음 화면
   el.btnStartRec.addEventListener("click", startRecording);
+  setupChangelog(el);
 
   // 녹음 중: 끝내기는 확인을 받는다(끝내면 이어 녹음할 수 없고 바로 정리가 시작된다).
   el.btnPauseRec.addEventListener("click", togglePause);

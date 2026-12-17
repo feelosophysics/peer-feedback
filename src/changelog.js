@@ -1,0 +1,97 @@
+// 사용자에게 보여 주는 업데이트 내역. 새 배포는 맨 위에 더한다.
+// - at: 배포한 시각(한국 시간). kind: new 새 기능 | fast 더 빠르게 | better 개선 | fix 고침
+// - 쓰는 사람이 느끼는 변화만 적는다. 코드 구조나 모델 이름 같은 내부 사정은 적지 않는다.
+export const CHANGE_KINDS = { new: "새 기능", fast: "더 빠르게", better: "개선", fix: "고침" };
+
+export const RELEASES = [
+  {
+    at: "2026-12-17T16:05:00+09:00",
+    changes: [
+      { kind: "fast", title: "초안이 더 빨리 나와요", desc: "AI 서버가 붐벼 답이 늦으면 다른 모델에도 바로 요청해요. 쓰는 중인 초안도 미리 볼 수 있어요." },
+      { kind: "better", title: "초안이 사실 중심으로 바뀌었어요", desc: "막연한 칭찬 대신 대화에서 실제로 한 일과 설명을 구체적으로 담아요." },
+      { kind: "new", title: "업데이트 내역이 생겼어요", desc: "무엇이 언제 바뀌었는지 첫 화면에서 볼 수 있어요." }
+    ]
+  },
+  {
+    at: "2026-12-13T23:36:00+09:00",
+    changes: [{ kind: "new", title: "다른 탭에 있어도 완료를 알려 줘요", desc: "초안이 완성되거나 확인할 일이 생기면 탭 제목과 아이콘이 바뀌어요." }]
+  },
+  {
+    at: "2026-12-13T21:29:00+09:00",
+    changes: [{ kind: "better", title: "잘못된 키를 바로 알려 줘요", desc: "키를 연결하는 순간 쓸 수 있는 키인지 확인해요." }]
+  },
+  {
+    at: "2026-12-13T21:15:00+09:00",
+    changes: [
+      { kind: "better", title: "화면이 새로워졌어요", desc: "꼭 필요한 버튼만 남겨 더 단순해졌어요." },
+      { kind: "new", title: "키 없이도 쓸 수 있어요", desc: "대본과 함께 ChatGPT·Claude 등에 붙여넣을 메시지를 만들어 드려요." },
+      { kind: "new", title: "대화 데이터를 자동으로 지워요", desc: "30분 동안 쓰지 않거나 녹음을 끝낸 지 3시간이 지나면 지워요." }
+    ]
+  },
+  {
+    at: "2026-12-13T07:02:00+09:00",
+    changes: [{ kind: "better", title: "대화 돌아보기를 새로 짰어요", desc: "상대가 알아듣기 쉽게 말했는지를 중심으로 보여 줘요." }]
+  },
+  {
+    at: "2026-12-13T00:53:00+09:00",
+    changes: [
+      { kind: "fast", title: "녹음하는 동안 미리 받아적어요", desc: "긴 대화도 녹음을 끝낸 뒤 기다리는 시간이 줄었어요." },
+      { kind: "new", title: "대본을 바로 보고 저장할 수 있어요", desc: "받아적은 대본을 복사하거나 파일로 내려받을 수 있어요." }
+    ]
+  },
+  {
+    at: "2026-12-11T19:07:00+09:00",
+    changes: [{ kind: "better", title: "받아적기 방식을 바꿨어요", desc: "받아적기 전용 모델이 목소리로 두 사람을 나눠요." }]
+  },
+  {
+    at: "2026-12-11T08:09:00+09:00",
+    changes: [{ kind: "new", title: "녹음만 하면 초안까지 나와요", desc: "받아적기, 초안 두 개, 대화 돌아보기가 한 번에 이어져요." }]
+  },
+  {
+    at: "2026-12-09T01:12:00+09:00",
+    changes: [
+      { kind: "new", title: "미션을 고를 수 있어요", desc: "미션에 자주 나오는 용어를 참고해 받아적어요." },
+      { kind: "fix", title: "서버가 붐벼 받아적기가 멈추던 문제를 고쳤어요", desc: "잠시 뒤 다시 시도하고, 안 되면 다른 모델로 받아적어요." }
+    ]
+  },
+  {
+    at: "2026-12-05T23:35:00+09:00",
+    changes: [{ kind: "new", title: "폰 QR로 키를 보낼 수 있어요", desc: "여러 사람이 쓰는 PC에 키를 직접 입력하지 않아도 돼요." }]
+  },
+  {
+    at: "2026-11-19T07:23:00+09:00",
+    changes: [{ kind: "new", title: "첫 버전을 만들었어요", desc: "동료평가 대화로 피드백 초안을 써 주는 도구로 시작했어요." }]
+  }
+];
+
+const ZONE = "Asia/Seoul";
+const partsOf = (at, options) => Object.fromEntries(new Intl.DateTimeFormat("ko-KR", { timeZone: ZONE, ...options }).formatToParts(new Date(at)).map((p) => [p.type, p.value]));
+
+/** "12월 17일". 올해가 아니면 "2026년 12월 17일" */
+export function formatReleaseDate(at, now = Date.now()) {
+  const d = partsOf(at, { year: "numeric", month: "numeric", day: "numeric" });
+  const thisYear = partsOf(now, { year: "numeric" }).year;
+  return `${d.year === thisYear ? "" : `${d.year}년 `}${d.month}월 ${d.day}일`;
+}
+
+/** "목" */
+export function formatReleaseWeekday(at) {
+  return partsOf(at, { weekday: "short" }).weekday;
+}
+
+/** "16:00" */
+export function formatReleaseTime(at) {
+  const t = partsOf(at, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  return `${t.hour}:${t.minute}`;
+}
+
+/** 같은 날 배포를 한 묶음으로: [{ date, weekday, releases }] (순서는 그대로) */
+export function groupByDate(releases = RELEASES, now = Date.now()) {
+  const groups = [];
+  for (const release of releases) {
+    const date = formatReleaseDate(release.at, now);
+    if (groups.at(-1)?.date !== date) groups.push({ date, weekday: formatReleaseWeekday(release.at), releases: [] });
+    groups.at(-1).releases.push(release);
+  }
+  return groups;
+}

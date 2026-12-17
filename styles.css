@@ -331,3 +331,34 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
 .draft-preview { margin-top: 12px; padding: 14px 16px; border-radius: 14px; background: var(--bg, #f9fafb); border: 1px solid #e5e8eb; font-size: 14px; line-height: 1.6; white-space: pre-wrap; color: #4e5968; max-height: 320px; overflow: auto; }
 .draft-preview h4 { margin: 0 0 6px; font-size: 13px; color: #8b95a1; }
 .draft-preview section + section { margin-top: 12px; }
+
+/* ── 업데이트 내역: 첫 화면의 한 줄과 시트 ── */
+.changelog-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; margin-top: 28px; padding: 14px 22px;
+  border: 0; border-radius: var(--radius); background: var(--surface); font: inherit; color: var(--text); text-align: left; cursor: pointer;
+}
+.changelog-row:hover { background: var(--surface-alt); }
+.changelog-text { display: flex; flex-direction: column; min-width: 0; }
+.changelog-text small { font-size: 13px; color: var(--text-sub); }
+.changelog-text b { font-size: 15px; font-weight: 600; }
+.changelog-arrow { font-size: 22px; line-height: 1; color: var(--text-subtle); }
+.changelog-dialog[open] { display: flex; flex-direction: column; }
+.changelog-list { margin: 8px -26px -24px; padding: 0 26px 24px; overflow-y: auto; overscroll-behavior: contain; }
+.changelog-list:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.cl-day + .cl-day, .cl-older { margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--border); }
+.cl-date { margin: 0 0 14px; font-size: 17px; font-weight: 700; }
+.cl-weekday { margin-left: 8px; font-size: 13px; font-weight: 400; color: var(--text-sub); }
+.cl-release { display: grid; grid-template-columns: 44px 1fr; gap: 14px; }
+.cl-release + .cl-release { margin-top: 20px; }
+.cl-time { font-size: 13px; line-height: 24px; color: var(--text-sub); font-variant-numeric: tabular-nums; }
+.cl-changes { margin: 0; padding: 0; list-style: none; }
+.cl-change + .cl-change { margin-top: 16px; }
+.cl-tag { display: inline-block; margin-right: 8px; padding: 0 8px; border-radius: 7px; font-size: 12px; font-weight: 600; line-height: 22px; white-space: nowrap; vertical-align: 1px; }
+.cl-tag.is-new { background: var(--primary-soft); color: var(--primary-hover); }
+.cl-tag.is-fast { background: var(--success-soft); color: #027a4a; }
+.cl-tag.is-better { background: #f2f4f6; color: var(--text-muted); }
+.cl-tag.is-fix { background: var(--warn-soft); color: #a65b00; }
+.cl-title { font-size: 15px; font-weight: 600; }
+.cl-desc { margin: 2px 0 0; font-size: 14px; line-height: 1.55; color: var(--text-sub); }
+.cl-older > summary { font-size: 14px; font-weight: 600; color: var(--text-sub); cursor: pointer; }
+.cl-older[open] > summary { margin-bottom: 20px; }

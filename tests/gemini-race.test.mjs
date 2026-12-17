@@ -1,6 +1,7 @@
 // 초안·분석 겹쳐 보내기: 늦는 모델을 기다리지 않고, 먼저 흘러오기 시작한 모델을 쓴다.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { GEMINI_ANALYSIS_MODELS, GEMINI_ANALYSIS_THINKING_LEVELS } from "../src/constants.js";
 import { partialDraftTexts, raceGemini, readSseJson } from "../src/gemini-race.js";
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -43,7 +44,7 @@ function fakeFetch(plan, calls) {
   };
 }
 
-const opts = { apiKey: "k", prompt: "p", hedgeMs: 40, firstChunkMaxMs: 400, stallMs: 400, tickMs: 10 };
+const opts = { apiKey: "k", prompt: "p", hedgeMs: 40, firstChunkMaxMs: 400, stallMs: 400, retryRoundMs: 20, tickMs: 10 };
 
 test("a slow-failing first model does not block: the hedged second model wins and the first is cancelled", async () => {
   const calls = [];
@@ -127,6 +128,76 @@ test("a model that rejects thought summaries is resent without them", async () =
   const res = await raceGemini({ ...opts, models: ["m1"], fetchImpl });
   assert.equal(res.modelId, "m1");
   assert.equal(calls.length, 2);
+});
+
+test("when every model is busy, only the busy ones are tried once more after a pause", async () => {
+  const calls = [];
+  const waits = [];
+  let t0 = 0;
+  const fetchImpl = async (url, init) => {
+    const model = decodeURIComponent(url.match(/models\/([^:]+):/)[1]);
+    if (model === "m1" && calls.some((c) => c.model === "m1")) {
+      assert.ok(Date.now() - t0 >= 15); // 쉬었다가 다시 보낸다
+      return fakeFetch({ m1: { chunks: [[1, part("{}")]] } }, calls)(url, init);
+    }
+    t0 = Date.now();
+    return fakeFetch({ m1: { delay: 1, status: 503 }, m2: { delay: 1, status: 404 } }, calls)(url, init);
+  };
+  const res = await raceGemini({ ...opts, models: ["m1", "m2"], fetchImpl, onTiming: (e) => e.kind === "retryWait" && waits.push(e.ms) });
+  assert.equal(res.modelId, "m1");
+  assert.deepEqual(calls.map((c) => c.model), ["m1", "m2", "m1"]); // 없는 모델(404)은 다시 보내지 않음
+  assert.deepEqual(waits, [20]);
+
+  const again = [];
+  await assert.rejects(
+    raceGemini({ ...opts, models: ["m1", "m2"], fetchImpl: fakeFetch({ m1: { delay: 1, status: 503 }, m2: { delay: 1, status: 503 } }, again) }),
+    (err) => err.allModelsFailed && err.message.match(/m1: /g).length === 1
+  );
+  assert.equal(again.length, 4); // 한 바퀴만 더 돌고 멈춘다
+});
+
+test("cancelling during the pause stops the retry", async () => {
+  const calls = [];
+  const ctrl = new AbortController();
+  const run = raceGemini({
+    ...opts,
+    retryRoundMs: 60,
+    models: ["m1"],
+    signal: ctrl.signal,
+    fetchImpl: fakeFetch({ m1: { delay: 1, status: 503 } }, calls)
+  });
+  setTimeout(() => ctrl.abort(), 30);
+  await assert.rejects(run, (err) => err.name === "AbortError");
+  await wait(60);
+  assert.equal(calls.length, 1);
+});
+
+test("a model that rejects the thinking level is resent without it, keeping thought summaries", async () => {
+  const sent = [];
+  const fetchImpl = async (url, init) => {
+    const cfg = JSON.parse(init.body).generationConfig.thinkingConfig;
+    sent.push(cfg);
+    if (cfg?.thinkingLevel) return { ok: false, status: 400, text: async () => JSON.stringify({ error: { message: "Unknown name \"thinkingLevel\" at 'generation_config.thinking_config'" } }) };
+    return fakeFetch({ m1: { chunks: [[1, part("{}")]] } }, [])(url, init);
+  };
+  const res = await raceGemini({ ...opts, models: ["m1"], thinkingLevels: { m1: "low" }, fetchImpl });
+  assert.equal(res.modelId, "m1");
+  assert.deepEqual(sent, [{ thinkingLevel: "low", includeThoughts: true }, { includeThoughts: true }]);
+
+  // 둘 다 거부해도 설정 없이 한 번 더 보내 결과를 받는다
+  const bare = [];
+  const strict = async (url, init) => {
+    const cfg = JSON.parse(init.body).generationConfig.thinkingConfig;
+    bare.push(cfg);
+    if (cfg) return { ok: false, status: 400, text: async () => JSON.stringify({ error: { message: "thinking is not supported" } }) };
+    return fakeFetch({ m1: { chunks: [[1, part("{}")]] } }, [])(url, init);
+  };
+  assert.equal((await raceGemini({ ...opts, models: ["m1"], thinkingLevels: { m1: "low" }, fetchImpl: strict })).modelId, "m1");
+  assert.equal(bare.length, 3);
+});
+
+test("analysis asks every model for low thinking", () => {
+  for (const m of GEMINI_ANALYSIS_MODELS) assert.equal(GEMINI_ANALYSIS_THINKING_LEVELS[m], "low");
 });
 
 test("SSE reader joins events split across reads", async () => {
