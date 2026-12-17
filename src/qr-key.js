@@ -1,11 +1,12 @@
 // QR로 받은 API 키를 이 탭에만 잠깐 보관한다.
 // - sessionStorage에만 둔다(탭을 닫으면 브라우저가 지움). localStorage에는 절대 쓰지 않는다.
-// - 마지막으로 쓴 뒤 일정 시간이 지나거나, 받은 뒤 최대 보관 시간이 지나면(쓰는 중이어도) 지운다.
+// - 마지막으로 쓴 뒤 일정 시간이 지나거나, 받은 뒤 최대 보관 시간이 지나면 지운다.
+// - 녹음·정리 중에는 최대 보관 시간이 되어도 지우지 않고, 일이 끝난 뒤로 미룬다(touchWhileWorking).
 // - 시계·저장소를 주입받아 DOM 없이 테스트할 수 있다.
 
 export const QR_KEY_SESSION_STORAGE = "peer_feedback_qr_key_session_v1";
 export const QR_KEY_IDLE_MS = 30 * 60 * 1000; // 30분 동안 쓰지 않으면 지움
-export const QR_KEY_MAX_MS = 3 * 60 * 60 * 1000; // 받은 뒤 3시간이 지나면 쓰는 중이어도 지움
+export const QR_KEY_MAX_MS = 5 * 60 * 60 * 1000; // 받은 뒤 5시간이 지나면 화면을 쓰는 중이어도 지움(녹음·정리 중은 예외)
 export const QR_PAYLOAD_TAG = "pfkey1"; // 다른 QR(웹 주소 등)을 키로 착각하지 않도록 붙이는 표식
 
 /** 폰 페이지가 QR에 담는 문자열. 키는 URL에 넣지 않고 JSON으로만 담는다. */
@@ -114,11 +115,24 @@ export function createQrKeySession({ storage, now = () => Date.now(), idleMs = Q
       write(rec);
       return rec;
     },
+    /**
+     * 녹음·정리 중에 부른다. 사용 시각을 미루고, 최대 보관 기한이 idleMs 안으로 다가왔으면 지금부터 idleMs 뒤로 민다.
+     * 일이 끝나면 더 밀리지 않으므로 늦어도 idleMs 뒤에는 지워진다.
+     */
+    touchWhileWorking() {
+      const rec = session.load();
+      if (!rec) return null;
+      const at = now();
+      rec.lastUsedAt = at;
+      rec.receivedAt = Math.max(rec.receivedAt, at + idleMs - maxMs);
+      write(rec);
+      return rec;
+    },
     /** 지워질 시각: 미사용 기한과 최대 보관 기한 중 이른 쪽. */
     expiresAt(rec) {
       return Math.min(rec.lastUsedAt + idleMs, rec.receivedAt + maxMs);
     },
-    /** 쓰는 중이어도 지워지는 시각(받은 시각 + 최대 보관 시간). 없으면 0. */
+    /** 화면을 쓰는 중이어도 지워지는 시각(받은 시각 + 최대 보관 시간, 녹음·정리 중에 밀렸으면 밀린 시각). 없으면 0. */
     hardExpiresAt() {
       const rec = read();
       return rec ? rec.receivedAt + maxMs : 0;

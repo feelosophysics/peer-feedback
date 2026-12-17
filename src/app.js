@@ -6,7 +6,7 @@
 // - 키가 없으면 Chrome 음성인식으로 받아적고, 결과는 화자 구분 없는 대본과 웹 LLM용 메시지다.
 // - 여러 사람이 쓰는 PC라 대화 데이터는 한 번에 하나만 두고, 파기 버튼이나 보관 기한(data-lease.js)으로 지운다.
 // - 탭 전환·역할 바꾸기·'나는' 고르기는 모델을 부르지 않고 브라우저에서 다시 그린다.
-import { GEMINI_DEFAULT_BASE_URL, TRANSCRIBE_CONCURRENCY } from "./constants.js";
+import { GEMINI_DEFAULT_BASE_URL, MEMO_STORAGE, PROMPT_EDIT_STORAGE, TRANSCRIBE_CONCURRENCY } from "./constants.js";
 import { estimateCallCount, swapSectionLabels } from "./chunking.js";
 import { buildAnalysis, swapRoles } from "./habits.js";
 import {
@@ -40,6 +40,9 @@ import { createRecorder } from "./recorder.js";
 import { createQrKeySession } from "./qr-key.js";
 import { createQrKeyController } from "./qr-key-ui.js";
 import { createDataLease } from "./data-lease.js";
+import { createMemo, insertStamp } from "./memo.js";
+import { createPromptOverrides } from "./prompt-overrides.js";
+import { createPromptEditor } from "./prompt-view.js";
 import { createTabAlert } from "./tab-alert.js";
 import { partialDraftTexts } from "./gemini-race.js";
 import { setupChangelog } from "./changelog-view.js";
@@ -67,6 +70,7 @@ const ACTIVITY_THROTTLE_MS = 10 * 1000;
 
 const state = {
   screen: "home",
+  way: "", // 키가 없을 때 처음 화면에서 고른 방식: "" 아직 | key 키 연결 | none 키 없이. 공용 PC라 저장하지 않는다.
   tab: "drafts", // 결과 화면 탭: drafts | reflection | transcript
   db: null,
   myRole: loadMyRolePref(), // 대화 돌아보기의 '나는 평가자/피평가자'
@@ -91,6 +95,10 @@ const state = {
 const log = (msg, level) => addAuditLog(el, msg, level);
 const store = createRecordingStore({ getDb: () => state.db });
 const lease = createDataLease({ storage: window.localStorage });
+// 메모장은 대화 데이터와 따로 둔다: 새 녹음을 시작해도 남고, 제 기한(30분 미사용)이나 '모두 지우기'로만 지운다.
+const memo = createMemo({ storage: window.localStorage });
+// 고친 지시(말투·초안 규칙·형식 예시)도 메모장과 같은 기한을 따른다.
+const promptEdits = createPromptOverrides({ storage: window.localStorage });
 // 다른 탭에서 기다리는 사람에게 완료·멈춤을 탭 제목과 아이콘으로 알린다.
 const tabAlert = createTabAlert({ doc: document, iconLink: document.getElementById("appIcon") });
 
@@ -112,8 +120,43 @@ function setMissionLocked(locked) {
 
 // ── 화면 ──
 function goTo(screen) {
+  // 다른 화면에서 처음 화면으로 돌아오면 방식을 다시 고르게 한다(다음 사람이 쓸 수 있다).
+  if (screen === "home" && state.screen !== "home") {
+    state.way = "";
+    renderWay();
+  }
   state.screen = screen;
   showScreen(screen);
+}
+
+// ── 키 있음·없음 고르기(키가 없을 때만) ──
+/** 고른 방식에 맞춰 시작 버튼과 안내를 바꾼다. 고르기만으로는 녹음이 시작되지 않는다. */
+function renderWay() {
+  const connected = hasKey();
+  if (connected) state.way = "";
+  el.wayChoice.classList.toggle("hidden", connected);
+  el.heroSub.classList.toggle("hidden", !connected);
+  el.wayKey.checked = state.way === "key";
+  el.wayNone.checked = state.way === "none";
+  el.btnStartRec.disabled = !connected && !state.way;
+  el.btnStartRec.textContent = connected ? "녹음 시작" : { key: "키 연결하기", none: "키 없이 녹음 시작" }[state.way] || "위에서 먼저 골라 주세요";
+  el.consentNote.textContent = connected
+    ? "녹음 전에 상대에게 알리고 동의를 받아 주세요. 녹음은 약 14분마다 Google(Gemini)로 보내 받아적어요. 한 번 보낸 부분은 지워도 되돌릴 수 없어요."
+    : state.way === "none"
+      ? "녹음 전에 상대에게 알리고 동의를 받아 주세요. 녹음하는 동안 음성이 Google 음성인식 서버로 가서 받아적혀요(Chrome 기능)."
+      : "";
+  el.wayLaterNote.classList.toggle("hidden", state.way !== "none");
+}
+
+function chooseWay(way) {
+  state.way = way;
+  renderWay();
+}
+
+/** 시작 버튼: 키 연결을 골랐으면 연결 창을 열고, 아니면 녹음을 시작한다. */
+function onStartButton() {
+  if (!hasKey() && state.way === "key") openSettings();
+  else if (hasKey() || state.way === "none") startRecording();
 }
 
 // ── 키 연결 ──
@@ -128,14 +171,8 @@ function getConfig() {
 }
 
 function syncConnectionUi() {
-  const connected = hasKey();
-  renderConnectionChip(el, { connected, check: state.connectionCheck });
-  el.heroSub.textContent = connected
-    ? "끝나면 초안 두 개와 대화 돌아보기까지 자동으로 나와요."
-    : "키가 없어도 녹음하면 대본을 받아 웹 LLM에서 초안을 쓸 수 있어요. 키를 연결하면 화자까지 나눠 초안과 돌아보기를 바로 만들어요.";
-  el.consentNote.textContent = connected
-    ? "녹음 전에 상대에게 알리고 동의를 받아 주세요. 녹음은 약 14분마다 Google(Gemini)로 보내 받아적어요. 한 번 보낸 부분은 지워도 되돌릴 수 없어요."
-    : "녹음 전에 상대에게 알리고 동의를 받아 주세요. 키가 없어 녹음하는 동안 음성이 Google 음성인식 서버로 가서 받아적혀요(Chrome 기능). 화자는 구분하지 않아요.";
+  renderConnectionChip(el, { connected: hasKey(), check: state.connectionCheck });
+  renderWay();
 }
 
 function resetConnectionState() {
@@ -156,7 +193,7 @@ function openSettings(reason = "", after = null) {
 const qrKey = createQrKeyController({
   el,
   session: createQrKeySession({ storage: window.sessionStorage }),
-  isRecording: () => recorder.isActive(),
+  isWorking: () => isWorking(),
   onLog: (msg, level) => log(msg, level),
   onApply: (rec, { restored }) => {
     // 다른 키(다른 프로젝트)는 한도가 따로라 건너뛰던 모델 기억을 지운다.
@@ -164,10 +201,10 @@ const qrKey = createQrKeyController({
     el.apiKeyInput.value = "";
     resetConnectionState();
   },
-  onEnd: (reason) => {
+  // 키가 기한으로 지워져도 대화 데이터는 건드리지 않는다: 방금 만든 초안까지 지워질 수 있어, 데이터는 제 기한(data-lease.js)만 따른다.
+  onEnd: () => {
     resetConnectionState();
-    // 키가 기한으로 지워지면 대화 데이터도 함께 지운다(쓰는 중이면 그 일이 끝난 뒤 보관 기한이 처리).
-    if (reason === "expired" && !isWorking()) expireData("키 보관 시간이 지나");
+    renderEarlyStatus();
   }
 });
 
@@ -353,7 +390,10 @@ function renderEarlyStatus() {
   const job = state.job;
   if (!job?.recording) return;
   if (!hasKey()) {
-    el.earlyStatus.textContent = "키가 없어 Chrome 음성인식으로 받아적고 있어요. 받아적은 글은 아래에 쌓여요.";
+    // 키로 시작했는데 녹음 중에 키를 지웠으면 Chrome 받아적기도 꺼져 있다.
+    el.earlyStatus.textContent = el.liveBox.classList.contains("hidden")
+      ? "키가 없어 미리 받아적기를 멈췄어요. 녹음은 계속되고 있어요. 끝난 뒤 키를 연결하면 정리할 수 있어요."
+      : "키 없이 녹음하고 있어요. 끝난 뒤 키를 연결하면 초안까지 받을 수 있어요.";
     return;
   }
   const count = (st) => job.segments.filter((r) => r.state === st).length;
@@ -723,6 +763,12 @@ async function analyzeAndShow() {
   markPhase(timing, "analysis", "start");
   persistJob();
   const t0 = performance.now();
+  // '초안에 참고'를 켠 메모만 대본과 함께 보낸다.
+  const memoText = memo.forDraft();
+  if (memoText) log(`메모 ${memoText.length}자를 초안에 참고해요.`, "info");
+  const edits = promptEdits.get();
+  const edited = Object.keys(edits).length > 0;
+  if (edited) log(`고친 지시 ${Object.keys(edits).length}곳으로 초안을 써요.`, "info");
   try {
     await runBusy("초안과 대화 분석을 쓰는 중… 보통 20–90초 걸려요. 받아적은 대본은 아래에서 먼저 볼 수 있어요", async (signal) => {
       const hooks = llmHooks(signal, { phase: "analysis" });
@@ -731,10 +777,12 @@ async function analyzeAndShow() {
         sections: state.transcript.sections || [],
         unlabeled,
         mission: jobMission(),
+        memo: memoText,
+        edits,
         onLog: hooks.onLog,
         generate: (prompt) => generateJson({ config: getConfig(), prompt, ...hooks, onPartial: showDraftPreview })
       });
-      job.result = { ...res, createdAt: Date.now() };
+      job.result = { ...res, memoUsed: Boolean(memoText), promptEdited: edited, createdAt: Date.now() };
       markPhase(timing, "analysis", "end", Date.now(), { ok: true });
       timing.doneAt = Date.now();
       setAnalysisStep(`완료 · ${res.modelId}${res.calls > 1 ? ` · 호출 ${res.calls}번` : ""}`, "is-done");
@@ -829,7 +877,7 @@ function showResult({ fresh = false, fillDrafts = fresh } = {}) {
     updateCharCount(el.draftTextareaA, el.draftCountA);
     updateCharCount(el.draftTextareaB, el.draftCountB);
   }
-  el.resultModelNote.textContent = `· 사용한 모델: ${res.modelId}`;
+  renderResultNote();
   renderRoleLabels();
   renderReflection();
   renderTranscript();
@@ -837,6 +885,13 @@ function showResult({ fresh = false, fillDrafts = fresh } = {}) {
   renderLeaseNote();
   if (state.screen !== "result") goTo("result");
   selectTab(fresh ? "drafts" : state.tab);
+}
+
+/** 초안 아래 한 줄: 쓴 모델, 메모를 참고했는지, 고친 지시로 썼는지 */
+function renderResultNote() {
+  const res = state.job?.result;
+  if (!res?.modelId) return;
+  el.resultModelNote.textContent = `· 사용한 모델: ${res.modelId}${res.memoUsed ? " · 메모 참고" : ""}${res.promptEdited ? " · 고친 지시로 씀" : ""}`;
 }
 
 const roleOf = (label) => state.view?.roles[label]?.role || "역할 모름";
@@ -929,17 +984,24 @@ async function regenerateDrafts() {
     const roles = Object.fromEntries(Object.entries(state.view.roles).map(([label, info]) => [label, info.role]));
     // 사용자가 칸에서 고친 글을 현재 초안으로 넘긴다.
     const drafts = res.drafts.map((d, i) => ({ ...d, text: (i === 0 ? el.draftTextareaA : el.draftTextareaB).value }));
+    const memoText = memo.forDraft();
+    const edits = promptEdits.get();
     const prompt = buildRefinePrompt({
       request: el.refineInput.value,
       drafts,
       roles,
       numberedTranscript: numberedTranscriptOf(t.entries, { unlabeled: t.unlabeled }),
       mission: jobMission(),
-      unlabeled: t.unlabeled
+      unlabeled: t.unlabeled,
+      memo: memoText,
+      edits
     });
     const { text, modelId } = await generateJson({ config: getConfig(), prompt, ...llmHooks(controller.signal) });
     const next = normalizeDrafts(parseModelJson(text).drafts, res.drafts.map((d) => d.from));
     res.drafts = next;
+    if (memoText) res.memoUsed = true;
+    if (Object.keys(edits).length) res.promptEdited = true;
+    renderResultNote();
     el.draftTextareaA.value = next[0].text;
     el.draftTextareaB.value = next[1].text;
     updateCharCount(el.draftTextareaA, el.draftCountA);
@@ -963,13 +1025,161 @@ async function regenerateDrafts() {
 async function copyWebLlmPrompt(btn) {
   const t = state.transcript;
   if (!t?.entries.length) return;
+  const memoText = memo.forDraft();
+  const edits = promptEdits.get();
   const message = buildWebLlmPrompt({
     numberedTranscript: numberedTranscriptOf(t.entries, { unlabeled: t.unlabeled }),
     mission: jobMission(),
-    unlabeled: t.unlabeled
+    unlabeled: t.unlabeled,
+    memo: memoText,
+    edits
   });
   await copyTextToClipboard(message, btn, btn.textContent);
-  log(`웹 LLM용 메시지 복사(${message.length}자, 대본 ${t.entries.length}줄) · API로는 보내지 않음`, "ok");
+  log(
+    `웹 LLM용 메시지 복사(${message.length}자, 대본 ${t.entries.length}줄${memoText ? ", 메모 포함" : ""}${Object.keys(edits).length ? ", 고친 지시 포함" : ""}) · API로는 보내지 않음`,
+    "ok"
+  );
+}
+
+// ── 메모장 ──
+const STAMP_ONLY_RE = /^\[\d+(:\d\d){1,2}\] $/;
+
+/** 지금 적는 줄에 녹음 시각을 붙일 때인가(녹음 중이고 스위치가 켜짐) */
+function memoStamping() {
+  return recorder.isActive() && el.memoStampOn.checked;
+}
+
+/** 메모장의 버튼 점·안내 글·지워질 시각을 지금 상태로 맞춘다(글 칸 자체는 건드리지 않는다). */
+function renderMemo() {
+  const rec = memo.get();
+  const has = rec.text.trim().length > 0;
+  el.btnMemo.classList.toggle("has-text", has);
+  el.memoUseHelp.textContent = rec.use
+    ? "초안을 쓸 때 메모가 대본과 함께 Google(Gemini)로 가요. 키 없이 쓸 때는 복사하는 메시지에 들어가요."
+    : "꺼 두면 메모는 이 브라우저에만 있어요.";
+  const t = memo.expiresAt();
+  if (!t) el.memoExpire.textContent = "30분 동안 쓰지 않으면 지워요";
+  else if (isWorking()) el.memoExpire.textContent = "녹음·정리 중에는 지우지 않아요";
+  else el.memoExpire.textContent = `${clock(t)}에 지워져요`;
+  const used = rec.use && has;
+  el.memoRefineNote.classList.toggle("hidden", !used);
+  el.memoSpeechNote.classList.toggle("hidden", !used);
+}
+
+/** 저장된 메모를 화면에 채운다(처음 열 때, 지웠을 때). */
+function fillMemo() {
+  const rec = memo.get();
+  el.memoArea.value = rec.text;
+  el.memoUse.checked = rec.use;
+  el.memoStampOn.checked = rec.stamp;
+  renderMemo();
+}
+
+function setMemoOpen(open) {
+  el.memoPanel.classList.toggle("hidden", !open);
+  el.memoScrim.classList.toggle("hidden", !open);
+  document.body.classList.toggle("memo-open", open);
+  el.btnMemo.setAttribute("aria-expanded", String(open));
+  if (open) el.memoArea.focus();
+  else el.btnMemo.focus();
+}
+
+function saveMemoText() {
+  memo.setText(el.memoArea.value);
+  renderMemo();
+}
+
+/** 칸의 커서 자리에 녹음 시각을 넣는다. */
+function stampMemoAtCaret() {
+  const a = el.memoArea;
+  const next = insertStamp(a.value, a.selectionStart, a.selectionEnd, recorder.elapsed(), { newline: false });
+  a.value = next.text;
+  a.setSelectionRange(next.caret, next.caret);
+}
+
+function clearMemo(why = "") {
+  memo.clear();
+  fillMemo();
+  if (why) log(why, "info");
+}
+
+function bindMemo() {
+  el.btnMemo.addEventListener("click", () => setMemoOpen(el.memoPanel.classList.contains("hidden")));
+  el.btnMemoClose.addEventListener("click", () => setMemoOpen(false));
+  el.memoScrim.addEventListener("click", () => setMemoOpen(false));
+  el.memoPanel.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") setMemoOpen(false);
+  });
+  el.memoArea.addEventListener("input", (e) => {
+    // 줄을 바꾼 직후에 시각을 붙인다. 키 대신 입력 종류로 보아야 한글 조합 중 Enter도 놓치지 않는다.
+    if (memoStamping() && (e.inputType === "insertLineBreak" || e.inputType === "insertParagraph")) stampMemoAtCaret();
+    saveMemoText();
+  });
+  // 빈 메모에서 적기 시작하면 첫 줄에도 시각을 넣고, 아무것도 적지 않고 나가면 도로 뺀다.
+  el.memoArea.addEventListener("focus", () => {
+    if (memoStamping() && !el.memoArea.value) stampMemoAtCaret();
+  });
+  el.memoArea.addEventListener("blur", () => {
+    if (!STAMP_ONLY_RE.test(el.memoArea.value)) return;
+    el.memoArea.value = "";
+    saveMemoText();
+  });
+  el.memoUse.addEventListener("change", () => {
+    memo.setUse(el.memoUse.checked);
+    renderMemo();
+  });
+  el.memoStampOn.addEventListener("change", () => memo.setStamp(el.memoStampOn.checked));
+  el.btnMemoClear.addEventListener("click", () => {
+    if (el.memoArea.value.trim() && !window.confirm("메모를 지울까요? 되돌릴 수 없어요.")) return;
+    memo.clearText();
+    fillMemo();
+    el.memoArea.focus();
+  });
+  // 다른 탭에서 고친 메모를 이 탭이 덮어쓰지 않게 맞춘다.
+  window.addEventListener("storage", (e) => {
+    if (e.key === MEMO_STORAGE && document.activeElement !== el.memoArea) fillMemo();
+  });
+}
+
+// ── AI에게 보내는 지시 ──
+/** 지시문 창이 보여 줄 설정: 첫 화면에서는 지금 고른 것, 그 밖에서는 이 대화에 쓰는 것 */
+function promptContext() {
+  const home = state.screen === "home";
+  const t = home ? null : state.transcript;
+  return {
+    mission: home ? selectedMission() : jobMission(),
+    unlabeled: t ? Boolean(t.unlabeled) : !hasKey(),
+    memo: memo.forDraft(),
+    noKey: !hasKey()
+  };
+}
+
+/** 첫 화면의 'N곳 고침' 표시와 기한 안내, 키 없는 결과 화면의 안내를 지금 상태로 맞춘다. */
+function renderPromptState() {
+  const n = promptEdits.count();
+  el.promptEditValue.textContent = n ? `${n}곳 고침 ›` : "기본 ›";
+  el.promptEditValue.classList.toggle("is-on", n > 0);
+  el.promptEditNote.classList.toggle("hidden", n === 0);
+  el.promptSpeechNote.classList.toggle("hidden", n === 0);
+}
+
+const promptEditor = createPromptEditor({ el, overrides: promptEdits, getContext: promptContext, onChange: renderPromptState });
+
+function clearPromptEdits(why = "") {
+  promptEdits.clear();
+  renderPromptState();
+  promptEditor.sync({ force: true });
+  if (why) log(why, "info");
+}
+
+function bindPromptEditor() {
+  for (const btn of [el.btnPromptEdit, el.btnPromptEditResult, el.btnPromptEditSpeech]) btn.addEventListener("click", () => promptEditor.open());
+  // 다른 탭에서 고친 지시를 이 탭도 따라간다.
+  window.addEventListener("storage", (e) => {
+    if (e.key !== PROMPT_EDIT_STORAGE) return;
+    renderPromptState();
+    promptEditor.sync();
+  });
 }
 
 // ── 지금 녹음 내려받기(받아적기가 막혔을 때) ──
@@ -1066,11 +1276,13 @@ async function discardConversation() {
   goTo("home");
 }
 
-/** 대화 데이터와 연결한 키를 모두 지운다. */
+/** 대화 데이터와 메모, 고친 지시, 연결한 키를 모두 지운다. */
 async function purgeAll() {
   await discardConversation();
+  clearMemo();
+  clearPromptEdits();
   qrKey.end("purge");
-  log("대화 데이터와 키를 모두 지웠어요.", "ok");
+  log("대화 데이터와 메모, 키를 모두 지우고 지시를 기본으로 되돌렸어요.", "ok");
 }
 
 /** 보관 기한이 지났을 때: 쓰는 중이 아니면 대화 데이터와 키를 함께 지운다. */
@@ -1086,7 +1298,7 @@ async function expireData(why) {
 }
 
 function confirmPurge() {
-  if (window.confirm("녹음·대본·초안과 연결한 키를 모두 지울까요? 되돌릴 수 없어요.")) purgeAll();
+  if (window.confirm("녹음·대본·초안·메모와 연결한 키를 모두 지우고, 고친 지시도 기본으로 되돌릴까요? 되돌릴 수 없어요.")) purgeAll();
 }
 
 /** 화면을 쓰는 중이면 보관 기한을 미룬다(너무 자주 쓰지 않게 10초에 한 번). */
@@ -1095,14 +1307,24 @@ function onActivity() {
   if (now - state.lastActivity < ACTIVITY_THROTTLE_MS) return;
   state.lastActivity = now;
   lease.touch();
+  memo.touch();
+  promptEdits.touch();
 }
 
 function leaseTick() {
   // 녹음·정리 중에는 쓰는 중으로 보고 지우지 않는다.
   if (isWorking()) {
     lease.touch();
+    memo.touch();
+    promptEdits.touch();
+    renderMemo();
     return;
   }
+  // 메모는 제 기한만 따른다(대화 데이터가 없어도 적어 둘 수 있다).
+  if (memo.isExpired()) clearMemo("30분 동안 쓰지 않아 메모를 지웠어요.");
+  else renderMemo();
+  // 고친 지시도 제 기한만 따른다.
+  if (promptEdits.isExpired()) clearPromptEdits("30분 동안 쓰지 않아 고친 지시를 기본으로 되돌렸어요.");
   if (lease.isExpired()) {
     expireData("보관 시간이 지나");
     return;
@@ -1119,6 +1341,8 @@ function bindEvents() {
   });
   el.connectionChip.addEventListener("click", () => openSettings());
   el.missionSelect.addEventListener("change", () => saveMissionPref(el.missionSelect.value));
+  bindMemo();
+  bindPromptEditor();
 
   // 키 연결
   el.btnPasteKey.addEventListener("click", () => {
@@ -1141,6 +1365,8 @@ function bindEvents() {
   el.settingsDialog.addEventListener("close", () => {
     qrKey.stopScan();
     el.apiKeyInput.value = "";
+    // 연결하지 않고 닫았으면 고르기 전으로 돌아간다.
+    if (state.way === "key") state.way = "";
     syncConnectionUi();
     const after = state.afterSettings;
     state.afterSettings = null;
@@ -1149,7 +1375,9 @@ function bindEvents() {
   qrKey.bind();
 
   // 처음 화면
-  el.btnStartRec.addEventListener("click", startRecording);
+  el.btnStartRec.addEventListener("click", onStartButton);
+  el.wayKey.addEventListener("change", () => chooseWay("key"));
+  el.wayNone.addEventListener("change", () => chooseWay("none"));
   setupChangelog(el);
 
   // 녹음 중: 끝내기는 확인을 받는다(끝내면 이어 녹음할 수 없고 바로 정리가 시작된다).
@@ -1255,6 +1483,12 @@ async function init() {
   clearLegacyLocalKeys();
   renderMissionOptions(el, MISSIONS, loadMissionPref());
   qrKey.restore();
+  // 탭을 닫아 둔 사이 기한이 지난 메모는 보여 주지 않는다.
+  if (memo.isExpired()) memo.clear();
+  fillMemo();
+  // 고친 지시도 마찬가지로, 기한이 지났으면 기본으로 시작한다.
+  if (promptEdits.isExpired()) promptEdits.clear();
+  renderPromptState();
   drawIdleWaveform(el.waveformCanvas);
   bindEvents();
   syncConnectionUi();

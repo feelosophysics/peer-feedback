@@ -11,7 +11,10 @@
   <div class="container">
     <header class="topbar">
       <button id="btnHome" class="topbar-title" type="button" title="처음 화면으로">동료평가 피드백</button>
-      <button id="connectionChip" class="conn-chip" type="button" title="키 연결 열기">키 없음 · 연결하기</button>
+      <div class="topbar-right">
+        <button id="btnMemo" class="memo-btn" type="button" aria-expanded="false" aria-controls="memoPanel" title="메모장 여닫기">메모</button>
+        <button id="connectionChip" class="conn-chip" type="button" title="키 연결 열기">키 없음 · 연결하기</button>
+      </div>
     </header>
 
     <!-- 파일로 열었을 때: 마이크·카메라와 모듈 불러오기가 막힌다 -->
@@ -39,16 +42,40 @@
 
       <div class="list-card">
         <!-- 고르면 받아적기·초안이 그 미션의 범용 용어와 주제 범위를 참고한다 -->
-        <label class="list-row" for="missionSelect">
+        <!-- 눌리는 범위는 테두리 있는 칸뿐이다(줄 전체가 눌리는 것처럼 보이지 않게) -->
+        <label class="list-row is-static" for="missionSelect">
           <span>미션</span>
           <select id="missionSelect" class="row-select" title="미션을 고르면 그 미션에 자주 나오는 용어를 더 정확히 받아적고, 미션 이야기와 그 밖의 탐구를 가려요">
             <option value="">선택 안 함</option>
           </select>
         </label>
+        <!-- 초안을 쓸 때 AI가 받는 글을 보고 고치는 창. 고친 구역이 있으면 파란 글씨로 알린다(src/prompt-view.js) -->
+        <button id="btnPromptEdit" class="list-row" type="button" aria-haspopup="dialog">
+          <span>AI에게 보내는 지시</span><span id="promptEditValue" class="row-value">기본 ›</span>
+        </button>
       </div>
 
+      <!-- 키가 없을 때만: 무엇이 달라지는지 보고 고른 뒤 시작한다 -->
+      <fieldset id="wayChoice" class="way hidden">
+        <legend>어떻게 쓸까요?</legend>
+        <label class="way-card">
+          <input id="wayKey" type="radio" name="way" value="key" />
+          <span><b>키 연결하고 초안까지 <span class="tag-rec">추천</span></b><small>Gemini가 두 사람을 나눠 받아적고, 초안 두 개와 대화 돌아보기를 써요.</small></span>
+        </label>
+        <label class="way-card">
+          <input id="wayNone" type="radio" name="way" value="none" />
+          <span><b>키 없이 대본만</b><small>Chrome 음성인식이 받아적어요. 누가 말했는지는 나누지 않아요. 초안은 대본을 ChatGPT 등에 붙여넣어 받아요.</small></span>
+        </label>
+        <details class="way-why">
+          <summary>키는 왜 필요해요?</summary>
+          <p>초안을 쓰는 AI(Gemini)를 부를 때 필요해요. 이 앱은 서버가 없어서 각자의 키를 써요. Google AI Studio에서 무료로 만들 수 있어요.</p>
+        </details>
+      </fieldset>
+
       <button id="btnStartRec" class="btn-cta" type="button">녹음 시작</button>
+      <p id="promptEditNote" class="fine center hidden">고친 지시는 30분 동안 쓰지 않으면 기본으로 돌아가요.</p>
       <p id="consentNote" class="fine center consent-note"></p>
+      <p id="wayLaterNote" class="fine center hidden"><b>키는 나중에 연결해도 돼요.</b> 녹음이 남아 있는 동안에는 초안까지 다시 정리할 수 있어요.</p>
 
       <button id="btnChangelog" class="changelog-row" type="button" aria-haspopup="dialog">
         <span class="changelog-text"><small>최근 업데이트 · <span id="changelogDate"></span></small><b id="changelogLatest"></b></span>
@@ -71,7 +98,7 @@
       <!-- 키가 없을 때만: Chrome 받아적기 글이 대본이 된다 -->
       <div id="liveBox" class="card live-box hidden">
         <div class="live-head">
-          <span>받아적는 중 (Chrome 음성인식)</span>
+          <span>받아적는 중 (Chrome 음성인식 · 화자 구분 없음)</span>
           <span id="speechStatusBadge" class="speech-badge">대기</span>
         </div>
         <div id="liveTranscript" class="live-transcript" aria-live="off"></div>
@@ -145,6 +172,8 @@
         <p class="help-text">키 없이 녹음해 Chrome 음성인식으로 받아적었어요. 화자 구분이 없어 대화 돌아보기는 만들지 않아요.</p>
         <button id="btnCopyWebLlmSpeech" class="btn-cta" type="button">웹 LLM용 메시지 복사</button>
         <p class="fine">대본과 작성 규칙을 합친 메시지예요. ChatGPT·Claude 같은 채팅창에 붙여넣으면 두 초안을 써 줘요. 붙여넣는 순간 대화 내용이 그 서비스로 가요.</p>
+        <p id="memoSpeechNote" class="fine hidden">메모장의 ‘초안에 참고’가 켜져 있어, 복사하는 메시지에 메모도 들어가요.</p>
+        <p id="promptSpeechNote" class="fine hidden">복사하는 메시지에는 <button id="btnPromptEditSpeech" class="btn-link" type="button">고친 지시</button>가 들어가요.</p>
         <button id="btnUpgradeWithKey" class="btn-secondary" type="button">키 연결하고 화자 구분해 다시 정리</button>
       </section>
 
@@ -169,13 +198,14 @@
 
         <section class="card refine-card">
           <h2 class="card-title">초안 다시 쓰기</h2>
-          <p class="help-text">원하는 말투나 더 넣고 싶은 내용을 적어 주세요. 대본을 다시 보고 요청한 부분만 고쳐요(호출 1번).</p>
+          <p class="help-text">이번 한 번만 바꿀 내용은 아래에 적고, 계속 쓸 말투나 규칙은 <button id="btnPromptEditResult" class="btn-link" type="button">AI에게 보내는 지시</button>에서 고쳐요. 지시를 고친 뒤에도 다시 써야 초안에 반영돼요. 대본을 다시 보고 요청한 부분만 고쳐요(호출 1번).</p>
           <textarea id="refineInput" class="refine-input" rows="3" placeholder="예: 조금 더 담백하게, 캐시 이야기는 구체적인 장면을 하나 더 넣어서"></textarea>
           <div class="chip-row" aria-label="자주 쓰는 요청">
             <button class="chip" type="button" data-refine="더 담백하게">더 담백하게</button>
             <button class="chip" type="button" data-refine="더 정중하게">더 정중하게</button>
             <button class="chip" type="button" data-refine="인상 깊은 장면을 더 구체적으로">인상 깊은 장면 더</button>
           </div>
+          <p id="memoRefineNote" class="fine hidden">메모장의 ‘초안에 참고’가 켜져 있어, 다시 쓸 때 메모도 함께 봐요.</p>
           <button id="btnRegenerateDrafts" class="btn-primary btn-block" type="button">이 요청으로 다시 쓰기</button>
         </section>
 
@@ -212,7 +242,7 @@
       <!-- 여러 사람이 쓰는 PC라 다 쓰면 바로 지우게 한다 -->
       <section class="card purge-card">
         <h2 class="card-title">이 대화 데이터 지우기</h2>
-        <p class="help-text">이 브라우저에 있는 녹음, 대본, 초안과 연결한 키를 지워요. 이미 Google로 보낸 부분은 되돌릴 수 없어요. 초안을 복사한 뒤 눌러 주세요.</p>
+        <p class="help-text">이 브라우저에 있는 녹음, 대본, 초안, 메모와 연결한 키를 지우고, 고친 지시는 기본으로 되돌려요. 이미 Google로 보낸 부분은 되돌릴 수 없어요. 초안을 복사한 뒤 눌러 주세요.</p>
         <p id="leaseNote" class="fine"></p>
         <button id="btnPurgeResult" class="btn-danger btn-block" type="button">모두 지우기</button>
       </section>
@@ -228,6 +258,32 @@
     </footer>
   </div>
 
+  <!-- 메모장: 어느 화면에서나 여닫는 옆 패널. 화면을 옮기거나 새로고침해도 글이 남는다(src/memo.js) -->
+  <div id="memoScrim" class="memo-scrim hidden"></div>
+  <aside id="memoPanel" class="memo-panel hidden" aria-label="메모장">
+    <div class="memo-head">
+      <h2>메모</h2>
+      <button id="btnMemoClose" class="btn-ghost btn-sm" type="button">닫기</button>
+    </div>
+    <textarea id="memoArea" class="memo-area" aria-label="메모" maxlength="4000" placeholder="대화하면서 떠오른 키워드나 문장을 적어 두세요.&#10;예: 변수 이름 설명이 알기 쉬웠음"></textarea>
+    <div class="memo-opts">
+      <label class="switch">
+        <input id="memoUse" type="checkbox" />
+        <i aria-hidden="true"></i>
+        <span><b>초안에 참고</b><small id="memoUseHelp"></small></span>
+      </label>
+      <label class="switch">
+        <input id="memoStampOn" type="checkbox" />
+        <i aria-hidden="true"></i>
+        <span><b>새 줄에 녹음 시각 붙이기</b><small>녹음 중에만 붙어요. 지워도 돼요.</small></span>
+      </label>
+    </div>
+    <div class="memo-foot">
+      <span id="memoExpire" aria-live="off"></span>
+      <button id="btnMemoClear" class="btn-ghost btn-sm is-danger" type="button">메모 지우기</button>
+    </div>
+  </aside>
+
   <!-- 키 연결: 필요할 때만 연다 -->
   <dialog id="settingsDialog" class="sheet-dialog" aria-labelledby="settingsTitle">
     <form method="dialog" class="sheet-close">
@@ -237,14 +293,24 @@
     <p id="settingsReason" class="settings-reason hidden"></p>
 
     <div id="keyChoose">
-      <p class="sheet-sub">키는 이 탭에만 두고, 30분 동안 쓰지 않거나 3시간이 지나면 대화 데이터와 함께 지워요.</p>
-      <button id="btnQrKeyStart" class="option-card is-recommended" type="button">
-        <span class="option-icon" aria-hidden="true">▦</span>
-        <span class="option-text"><b>폰으로 받기 <span class="tag-rec">추천</span></b><small>폰에서 키를 QR로 만들어 카메라에 비추면 끝나요</small></span>
-      </button>
+      <p class="sheet-sub">키는 이 탭에만 두고, 30분 동안 쓰지 않거나 5시간이 지나면 지워요. 녹음하거나 정리하는 동안에는 지우지 않아요.</p>
+      <section class="qr-steps" aria-labelledby="qrStepsTitle">
+        <h3 id="qrStepsTitle">QR로 받기 <span class="tag-rec">추천</span></h3>
+        <ol>
+          <li><b>폰이나 내 노트북에서 ‘키 QR 만들기’를 열어요</b>
+            <div class="qr-step-open">
+              <div id="qrKeyPhoneQr" class="qr-key-phone-qr" role="img" aria-label="키 QR 만들기 페이지 주소 QR"></div>
+              <small>폰은 카메라로 이 QR을 찍고, 노트북은 이 주소로 여세요.<br /><a id="qrKeyPhoneUrl" class="qr-key-url" target="_blank" rel="noopener"></a></small>
+            </div>
+          </li>
+          <li><b>그 기기에서 키를 QR로 바꿔요</b><small>키가 없으면 그 페이지의 버튼을 눌러 무료로 만들 수 있어요.</small></li>
+          <li><b>그 QR을 이 컴퓨터 카메라에 비춰요</b></li>
+        </ol>
+        <button id="btnQrKeyStart" class="btn-primary btn-block" type="button">카메라 켜기</button>
+      </section>
       <button id="btnPasteKey" class="option-card" type="button">
         <span class="option-icon is-gray" aria-hidden="true">⌘</span>
-        <span class="option-text"><b>직접 붙여넣기</b><small>키를 이 PC에 붙여넣어요</small></span>
+        <span class="option-text"><b>직접 붙여넣기</b><small>이 컴퓨터에서 키를 복사할 수 있으면 더 빨라요</small></span>
       </button>
       <div id="keyPasteBox" class="paste-box hidden">
         <div class="key-field">
@@ -253,21 +319,38 @@
         </div>
         <button id="btnApplyKey" class="btn-primary btn-block" type="button">연결하기</button>
       </div>
+      <div class="faq">
+        <details>
+          <summary>왜 QR로 받나요?</summary>
+          <div class="faq-body">
+            <ul>
+              <li><b>이 컴퓨터에서 내 Google 계정에 로그인하지 않아도 돼요.</b> 여러 사람이 쓰는 컴퓨터에 로그인 흔적을 남기지 않아요.</li>
+              <li><b>긴 키를 보고 옮겨 적지 않아도 돼요.</b> 내 폰이나 노트북에서 만든 QR을 카메라에 비추면 끝나요.</li>
+            </ul>
+            <p>이 컴퓨터에서 키를 바로 복사할 수 있다면 ‘직접 붙여넣기’가 더 빨라요.</p>
+          </div>
+        </details>
+        <details>
+          <summary>QR로 키를 넘겨도 안전한가요?</summary>
+          <div class="faq-body">
+            <ul>
+              <li><b>QR은 내 기기 안에서만 만들어져요.</b> ‘키 QR 만들기’ 페이지는 인터넷으로 아무것도 보내지 못하게 막아 두었어요.</li>
+              <li><b>QR은 금방 사라져요.</b> 만든 지 2분이 지나거나 다른 앱으로 넘어가면 지워져요.</li>
+              <li><b>이 컴퓨터는 키를 이 탭에만 둬요.</b> 키가 맞는지 확인할 때와 AI를 부를 때 Google에만 보내고, 30분 동안 쓰지 않거나 5시간이 지나면 지워요.</li>
+              <li><b>코드가 공개되어 있어요.</b> 위 내용을 누구나 <a href="https://github.com/feelosophysics/peer-feedback" target="_blank" rel="noopener">GitHub</a>에서 확인할 수 있어요.</li>
+            </ul>
+            <p class="faq-warn">QR 안에는 키가 그대로 들어 있어요. 사진이나 화면 캡처로 남으면 키가 새니, 카메라에 비출 때만 띄워 주세요. 그래도 걱정되면 다 쓴 뒤 Google AI Studio에서 키를 지우면 돼요.</p>
+          </div>
+        </details>
+      </div>
       <p class="fine center sheet-foot">키는 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>에서 무료로 만들 수 있어요 · 무료 키는 입력(녹음 포함)이 Google 제품 개선에 쓰일 수 있어요 · Gemini API는 만 18세 이상</p>
     </div>
 
     <div id="qrKeyScanner" class="qr-key-scanner hidden">
-      <p class="sheet-sub">폰 화면의 QR을 카메라에 비춰 주세요.</p>
+      <p class="sheet-sub">폰이나 노트북 화면의 키 QR을 카메라에 비춰 주세요.</p>
       <div class="cam-box">
         <video id="qrKeyVideo" class="qr-key-video" playsinline muted></video>
         <span class="cam-frame" aria-hidden="true"></span>
-      </div>
-      <div class="pair-box">
-        <div id="qrKeyPhoneQr" class="qr-key-phone-qr" aria-hidden="true"></div>
-        <div>
-          <b>폰에 키 QR 페이지가 없나요?</b>
-          <p class="fine">이 QR을 폰 카메라로 찍으면 열려요.<br /><span id="qrKeyPhoneUrl" class="qr-key-url"></span></p>
-        </div>
       </div>
       <button id="btnQrKeyCancel" class="btn-secondary btn-block" type="button">취소</button>
     </div>
@@ -281,6 +364,24 @@
     </div>
 
     <p id="qrKeyStatus" class="qr-key-status" aria-live="polite"></p>
+  </dialog>
+
+  <!-- AI에게 보내는 지시: 구역은 src/prompt-view.js가 프롬프트 빌더의 구역 목록으로 그린다 -->
+  <dialog id="promptDialog" class="sheet-dialog prompt-dialog" aria-labelledby="promptTitle">
+    <form method="dialog" class="sheet-close">
+      <button class="icon-btn" type="submit" aria-label="닫기">✕</button>
+    </form>
+    <h2 id="promptTitle" class="sheet-title">AI에게 보내는 지시</h2>
+    <p class="sheet-sub">초안을 쓸 때 AI가 받는 글 전체예요. 말투와 초안 규칙은 내 취향대로 고칠 수 있어요.</p>
+    <p id="promptContext" class="fine pe-context"></p>
+    <div id="promptList" class="pe-list"></div>
+    <div class="pe-foot">
+      <span id="promptState" aria-live="polite"></span>
+      <span class="pe-foot-actions">
+        <button id="btnPromptResetAll" class="btn-ghost btn-sm" type="button">모두 기본으로</button>
+        <button id="btnPromptClose" class="btn-secondary btn-sm" type="button">닫기</button>
+      </span>
+    </div>
   </dialog>
 
   <!-- 업데이트 내역: 내용은 src/changelog.js -->

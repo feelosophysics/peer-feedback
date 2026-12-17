@@ -1,4 +1,4 @@
-// 폰용 키 QR 페이지(key-qr.html). 키는 이 페이지 안에서만 QR로 바뀌고 어디로도 전송되지 않는다.
+// 폰·노트북 같은 다른 기기에서 여는 키 QR 페이지(key-qr.html). 키는 이 페이지 안에서만 QR로 바뀌고 어디로도 전송되지 않는다.
 // 앱은 Gemini 키만 받으므로 주소는 Gemini로 고정한다.
 import { GEMINI_DEFAULT_BASE_URL } from "./constants.js";
 import { buildKeyQrPayload } from "./qr-key.js";

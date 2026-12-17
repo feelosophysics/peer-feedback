@@ -1,4 +1,4 @@
-// 키 연결 창 동작: 폰 QR을 웹캠으로 읽거나 붙여넣은 키를 이 탭에만 넣고, 끝내기·미사용·최대 보관 시간 초과 때 지운다.
+// 키 연결 창 동작: 다른 기기(폰·노트북)에 띄운 QR을 웹캠으로 읽거나 붙여넣은 키를 이 탭에만 넣고, 끝내기·미사용·최대 보관 시간 초과 때 지운다.
 // 여러 사람이 쓰는 PC라 붙여넣은 키도 QR 키와 같은 규칙(qr-key.js)으로 보관한다. 앱 쪽 처리는 app.js가 맡는다(onApply / onEnd).
 import { GEMINI_DEFAULT_BASE_URL } from "./constants.js";
 import { extractApiKey, parseKeyQrPayload } from "./qr-key.js";
@@ -24,7 +24,7 @@ function cameraErrorMessage(err) {
   return `카메라를 켜지 못했습니다 (${err?.message || name || "알 수 없는 오류"}).`;
 }
 
-export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRecording = () => false }) {
+export function createQrKeyController({ el, session, onApply, onEnd, onLog, isWorking = () => false }) {
   let stream = null;
   let scanTimer = null;
   let scanDeadline = 0;
@@ -43,10 +43,11 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
     el.keyChoose.classList.toggle("hidden", scanning || active);
   }
 
-  function renderPhonePageLink() {
+  function renderKeyPageLink() {
     const url = new URL("./key-qr.html", window.location.href).href;
-    el.qrKeyPhoneUrl.textContent = url;
-    // 폰으로 찍어 바로 열 수 있게 폰 페이지 주소를 QR로도 보여 준다(주소는 비밀이 아님).
+    el.qrKeyPhoneUrl.href = url;
+    el.qrKeyPhoneUrl.textContent = url.replace(/^https?:\/\//, "");
+    // 폰으로 찍어 바로 열 수 있게 페이지 주소를 QR로도 보여 준다(주소는 비밀이 아님).
     if (typeof window.qrcode === "function" && el.qrKeyPhoneQr) {
       const qr = window.qrcode(0, "M");
       qr.addData(url);
@@ -99,7 +100,6 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
       return;
     }
 
-    renderPhonePageLink();
     el.qrKeyScanner.classList.remove("hidden");
     syncPanels();
     el.qrKeyVideo.srcObject = stream;
@@ -108,7 +108,7 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
     } catch {
       // 자동 재생이 막혀도 detect는 프레임이 들어오면 동작한다
     }
-    setStatus("폰 화면의 QR을 카메라에 비춰 주세요.");
+    setStatus("키 QR을 카메라에 비춰 주세요.");
     scanDeadline = Date.now() + SCAN_TIMEOUT_MS;
 
     let busy = false;
@@ -126,7 +126,7 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
         for (const code of codes) {
           const parsed = parseKeyQrPayload(code.rawValue);
           if (parsed && !isGeminiBaseUrl(parsed.baseUrl)) {
-            setStatus("Gemini 키 QR이 아니에요. 폰 페이지에서 Gemini 키로 다시 만들어 주세요.", "warn");
+            setStatus("Gemini 키 QR이 아니에요. 키 QR 페이지에서 Gemini 키로 다시 만들어 주세요.", "warn");
             continue;
           }
           if (parsed) {
@@ -135,7 +135,7 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
             return;
           }
         }
-        if (codes.length > 0) setStatus("peer-feedback 키 QR이 아닙니다. 폰의 키 QR 페이지에서 만든 QR을 비춰 주세요.", "warn");
+        if (codes.length > 0) setStatus("peer-feedback 키 QR이 아닙니다. 키 QR 페이지에서 만든 QR을 비춰 주세요.", "warn");
       } catch {
         // 한 프레임 인식 실패는 무시하고 다음 프레임을 본다
       } finally {
@@ -150,16 +150,14 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
     if (active) {
       const min = Math.max(1, Math.ceil(session.remainingMs() / 60000));
       const hard = new Date(session.hardExpiresAt()).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
-      el.qrKeyRemain.textContent = `쓰지 않으면 약 ${min}분 뒤, 늦어도 ${hard}에 키와 대화 데이터를 자동으로 지워요.`;
+      el.qrKeyRemain.textContent = `쓰지 않으면 약 ${min}분 뒤, 늦어도 ${hard}에 키를 자동으로 지워요. 녹음하거나 정리하는 동안에는 지우지 않아요.`;
     }
     syncPanels();
   }
 
   function tick() {
-    if (isRecording()) {
-      // 녹음 중에는 화면을 건드리지 않아도 쓰는 중으로 본다
-      session.touch();
-    }
+    // 녹음·정리 중에는 화면을 건드리지 않아도 쓰는 중으로 보고, 최대 보관 기한도 일이 끝난 뒤로 미룬다.
+    if (isWorking()) session.touchWhileWorking();
     const rec = session.load();
     if (!rec) {
       end("expired");
@@ -261,6 +259,7 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isRe
   }
 
   function bind() {
+    renderKeyPageLink();
     el.btnQrKeyStart.addEventListener("click", startScan);
     el.btnQrKeyCancel.addEventListener("click", () => {
       stopScan();

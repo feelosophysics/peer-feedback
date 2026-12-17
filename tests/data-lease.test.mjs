@@ -13,7 +13,7 @@ function memoryStorage() {
 
 const MIN = 60 * 1000;
 
-test("data lease expires after 30 idle minutes, or 3 hours after recording ended", () => {
+test("data lease expires after 30 idle minutes, or 5 hours after recording ended", () => {
   let t = 0;
   const lease = createDataLease({ storage: memoryStorage(), now: () => t });
   assert.equal(lease.expiresAt(), 0);
@@ -27,9 +27,9 @@ test("data lease expires after 30 idle minutes, or 3 hours after recording ended
   assert.equal(lease.isExpired(), false);
 
   lease.markEnded(); // 녹음 끝: 50분
-  // 계속 쓰고 있어도 녹음을 끝낸 지 3시간이면 만료
-  for (t = 60 * MIN; t < 50 * MIN + 180 * MIN; t += 20 * MIN) lease.touch();
-  t = 50 * MIN + 180 * MIN;
+  // 계속 쓰고 있어도 녹음을 끝낸 지 5시간이면 만료
+  for (t = 60 * MIN; t < 50 * MIN + 300 * MIN; t += 20 * MIN) lease.touch();
+  t = 50 * MIN + 300 * MIN;
   assert.equal(lease.isExpired(), true);
 });
 

@@ -184,15 +184,17 @@ function tryParse(text) {
 /**
  * 초안 + 역할 + 포인트 + 말하기 관찰을 한 번에 받는다.
  * 응답이 길이 한도(MAX_TOKENS)에서 잘렸으면 초안은 살리고, 돌아보기 관찰만 한 번 더 부른다.
+ * memo: 사용자가 '초안에 참고'를 켠 메모(초안에만 쓰고, 잘린 뒤의 관찰 전용 호출에는 보내지 않는다)
+ * edits: 지시문 창에서 고친 구역(초안 쓰는 법에만 쓰여, 관찰 전용 호출에는 보내지 않는다)
  * generate(prompt) → { text, modelId, finishReason }
  * 돌려주는 값: { drafts, points, analysisRaw, modelId, calls, partial }
  */
-export async function analyzeConversation({ entries, sections = [], generate, mission = null, unlabeled = false, onLog }) {
+export async function analyzeConversation({ entries, sections = [], generate, mission = null, unlabeled = false, memo = "", edits = {}, onLog }) {
   const speakers = [...new Set(entries.map((e) => e.speaker).filter(Boolean))];
   const numberedTranscript = numberedTranscriptOf(entries, { unlabeled });
   // 긴 발언은 브라우저가 고른다(이 대화 발언 길이의 상위 10%). 모델은 그 줄의 요지 위치만 본다.
   const longLines = computeTimeMetrics(entries, sections).longTurn.lines;
-  const first = await generate(buildFullAnalysisPrompt({ numberedTranscript, mission, unlabeled, longLines }));
+  const first = await generate(buildFullAnalysisPrompt({ numberedTranscript, mission, unlabeled, longLines, memo, edits }));
   let calls = 1;
   const parsed = first.finishReason === "MAX_TOKENS" ? null : tryParse(first.text);
   if (parsed) {

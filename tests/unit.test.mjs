@@ -798,24 +798,59 @@ test("QR key session stores only in the given storage and expires after idle tim
   assert.equal(session.remainingMs(), 0);
 });
 
-test("QR key session removes the key 3 hours after receiving it even while in use", () => {
+test("QR key session removes the key 5 hours after receiving it even while in use", () => {
   let clock = 1_000_000;
   const storage = makeFakeStorage();
   const session = createQrKeySession({ storage, now: () => clock });
   session.save({ baseUrl: "https://api.example.com", apiKey: "sk-test" });
-  assert.equal(session.hardExpiresAt(), 1_000_000 + 3 * 60 * 60 * 1000);
+  assert.equal(session.hardExpiresAt(), 1_000_000 + 5 * 60 * 60 * 1000);
 
-  // 10분마다 계속 써도 받은 지 3시간이 되기 전까지만 산다
-  for (let i = 0; i < 17; i += 1) {
+  // 10분마다 계속 써도 받은 지 5시간이 되기 전까지만 산다
+  for (let i = 0; i < 29; i += 1) {
     clock += 10 * 60 * 1000;
     assert.equal(session.touch().apiKey, "sk-test");
   }
-  // 2시간 50분 시점: 미사용 기한(30분 뒤)보다 최대 보관 기한(10분 뒤)이 먼저 온다
+  // 4시간 50분 시점: 미사용 기한(30분 뒤)보다 최대 보관 기한(10분 뒤)이 먼저 온다
   assert.equal(session.remainingMs(), 10 * 60 * 1000);
 
   clock += 10 * 60 * 1000;
   assert.equal(session.touch(), null);
   assert.equal(storage.map.size, 0);
+});
+
+test("QR key session survives its hard limit while recording, then ends within the idle window", () => {
+  const MIN = 60 * 1000;
+  let clock = 1_000_000;
+  const session = createQrKeySession({ storage: makeFakeStorage(), now: () => clock });
+  session.save({ baseUrl: "https://api.example.com", apiKey: "sk-test" });
+
+  // 4시간 55분째에 시작한 1시간짜리 녹음: 5시간을 넘겨도 키가 살아 있다
+  for (let m = 0; m < 295; m += 5) {
+    clock += 5 * MIN;
+    session.touch();
+  }
+  for (let m = 0; m < 60; m += 1) {
+    assert.equal(session.touchWhileWorking()?.apiKey, "sk-test");
+    clock += MIN;
+  }
+  assert.equal(session.load()?.apiKey, "sk-test");
+
+  // 녹음이 끝나면 화면을 계속 써도 30분 안에 지운다
+  for (let m = 0; m < 29; m += 1) {
+    clock += MIN;
+    session.touch();
+  }
+  assert.equal(session.load(), null);
+});
+
+test("working does not shorten the hard limit of a fresh key", () => {
+  let clock = 1_000_000;
+  const session = createQrKeySession({ storage: makeFakeStorage(), now: () => clock });
+  session.save({ baseUrl: "https://api.example.com", apiKey: "sk-test" });
+  const before = session.hardExpiresAt();
+  clock += 60 * 1000;
+  session.touchWhileWorking();
+  assert.equal(session.hardExpiresAt(), before);
 });
 
 test("QR key session treats an old record without receivedAt as expired", () => {

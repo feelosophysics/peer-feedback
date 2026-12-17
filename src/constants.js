@@ -10,6 +10,8 @@ export const TRANSCRIPT_BACKUP_STORAGE = "peer_feedback_transcript_backup_v1"; /
 export const SESSION_BACKUP_STORAGE = "peer_feedback_session_v2"; // 조각별 받아적기 진행 상태
 // 공용 PC라 대화 데이터에도 키와 같은 보관 기한을 둔다: { lastActiveAt, endedAt }
 export const DATA_LEASE_STORAGE = "peer_feedback_data_lease_v1";
+export const MEMO_STORAGE = "peer_feedback_memo_v1"; // 메모장: { text, use, stamp, touchedAt }
+export const PROMPT_EDIT_STORAGE = "peer_feedback_prompt_edit_v1"; // 고친 지시: { edits: { tone, rules, example }, touchedAt }
 export const MISSION_PREF_STORAGE = "peer_feedback_mission";
 export const MY_ROLE_PREF_STORAGE = "peer_feedback_my_role"; // 대화 돌아보기에서 고른 '나는 평가자/피평가자'
 export const MODEL_SKIP_STORAGE = "peer_feedback_model_skip_v1"; // 하루 한도에 걸렸거나 없는 모델을 건너뛰는 기억
