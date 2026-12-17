@@ -42,6 +42,7 @@ import { createQrKeyController } from "./qr-key-ui.js";
 import { createDataLease } from "./data-lease.js";
 import { createMemo, insertStamp } from "./memo.js";
 import { createPromptOverrides } from "./prompt-overrides.js";
+import { createCarryView, editedTitles } from "./carry-view.js";
 import { createPromptEditor } from "./prompt-view.js";
 import { createTabAlert } from "./tab-alert.js";
 import { partialDraftTexts } from "./gemini-race.js";
@@ -195,6 +196,13 @@ const qrKey = createQrKeyController({
   session: createQrKeySession({ storage: window.sessionStorage }),
   isWorking: () => isWorking(),
   onLog: (msg, level) => log(msg, level),
+  // 가져가기 QR의 고친 지시: 이 컴퓨터에 남아 있던 고친 글을 통째로 바꾼다.
+  onCarry: (edits) => {
+    promptEdits.replace(edits);
+    renderPromptState();
+    promptEditor.sync({ force: true });
+    return editedTitles(promptEdits.get());
+  },
   onApply: (rec, { restored }) => {
     // 다른 키(다른 프로젝트)는 한도가 따로라 건너뛰던 모델 기억을 지운다.
     if (!restored) modelSkipMemory()?.clear();
@@ -1157,13 +1165,29 @@ function promptContext() {
 /** 첫 화면의 'N곳 고침' 표시와 기한 안내, 키 없는 결과 화면의 안내를 지금 상태로 맞춘다. */
 function renderPromptState() {
   const n = promptEdits.count();
-  el.promptEditValue.textContent = n ? `${n}곳 고침 ›` : "기본 ›";
-  el.promptEditValue.classList.toggle("is-on", n > 0);
+  el.promptEditValue.textContent = n ? `${n}곳 고침 · 보기` : "기본 · 보기";
+  el.btnPromptEdit.classList.toggle("is-on", n > 0);
   el.promptEditNote.classList.toggle("hidden", n === 0);
   el.promptSpeechNote.classList.toggle("hidden", n === 0);
 }
 
-const promptEditor = createPromptEditor({ el, overrides: promptEdits, getContext: promptContext, onChange: renderPromptState });
+const carryView = createCarryView({ el, overrides: promptEdits, getKey: () => qrKey.useKey() });
+const promptEditor = createPromptEditor({
+  el,
+  overrides: promptEdits,
+  getContext: promptContext,
+  onChange: renderPromptState,
+  carry: {
+    measure: carryView.measure,
+    open: carryView.open,
+    // 폰에 담아 둔 QR 불러오기: 키 연결 창의 카메라를 그대로 쓴다.
+    load: () => {
+      el.promptDialog.close();
+      openSettings();
+      qrKey.startScan();
+    }
+  }
+});
 
 function clearPromptEdits(why = "") {
   promptEdits.clear();

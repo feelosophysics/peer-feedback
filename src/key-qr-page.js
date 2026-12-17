@@ -1,7 +1,9 @@
 // 폰·노트북 같은 다른 기기에서 여는 키 QR 페이지(key-qr.html). 키는 이 페이지 안에서만 QR로 바뀌고 어디로도 전송되지 않는다.
 // 앱은 Gemini 키만 받으므로 주소는 Gemini로 고정한다.
+// 앱의 ‘QR로 가져가기’ 링크(#c=…)로 열리면, 받은 묶음(키와 고친 지시)을 보관용 QR로 선명하게 다시 그린다(qr-carry.js).
 import { GEMINI_DEFAULT_BASE_URL } from "./constants.js";
 import { buildKeyQrPayload } from "./qr-key.js";
+import { bytesFromHash, carryDateLabel, carryQrText, unpackCarry } from "./qr-carry.js";
 
 const QR_SHOW_MS = 2 * 60 * 1000; // QR은 2분만 보여 주고 지운다
 
@@ -17,9 +19,9 @@ const qrBar = $("qrBar");
 let hideAt = 0;
 let timer = null;
 
-function drawQr(text) {
+function drawQr(text, mode = "Byte") {
   const qr = window.qrcode(0, "M");
-  qr.addData(text, "Byte");
+  qr.addData(text, mode);
   qr.make();
   const count = qr.getModuleCount();
   const cell = 8;
@@ -74,11 +76,48 @@ function makeQr() {
     return;
   }
   keyInput.value = ""; // QR을 만든 뒤에는 입력칸에 키를 남기지 않는다
+  showQr();
+}
+
+function showQr() {
   formWrap.classList.add("hidden");
   qrWrap.classList.remove("hidden");
   hideAt = Date.now() + QR_SHOW_MS;
   tick();
+  clearInterval(timer);
   timer = setInterval(tick, 250);
+}
+
+/** 앱이 띄운 링크로 열렸을 때: 받은 묶음을 보관용 QR로 그리고 스크린샷을 권한다. */
+async function showCarry(bytes) {
+  try {
+    drawQr(carryQrText(bytes), "Alphanumeric");
+  } catch (err) {
+    formError.textContent = `QR을 만들지 못했어요: ${err.message}`;
+    return;
+  }
+  $("qrSave").classList.remove("hidden");
+  $("qrTitle").textContent = "내 지시 QR";
+  $("qrSub").textContent = "다음에 앱을 연 컴퓨터 카메라에 비추면 돼요.";
+  $("qrNote").textContent = "";
+  showQr();
+  // 무엇이 담겼는지는 풀어 볼 수 있을 때만 적는다(못 풀어도 QR은 그대로 쓸 수 있다).
+  const carry = await unpackCarry(bytes).catch(() => null);
+  if (!carry) return;
+  const n = carry.edits ? Object.keys(carry.edits).length : 0;
+  const when = carryDateLabel(carry.date);
+  if (carry.apiKey) $("qrTitle").textContent = "내 키와 지시 QR";
+  $("qrNote").textContent = [
+    [when && `${when}에 만듦`, carry.apiKey && "키", n && `고친 지시 ${n}곳`].filter(Boolean).join(" · "),
+    carry.apiKey ? "이 사진은 키와 같아요. 다른 사람에게 보내지 마세요." : ""
+  ].filter(Boolean).join("\n");
+}
+
+// 링크의 # 뒤에 묶음이 있으면 바로 QR을 그린다. 키가 주소에 남지 않도록 # 뒤는 곧바로 지운다.
+const carried = bytesFromHash(window.location.hash);
+if (carried) {
+  window.history.replaceState(null, "", window.location.pathname);
+  showCarry(carried);
 }
 
 $("btnMake").addEventListener("click", makeQr);

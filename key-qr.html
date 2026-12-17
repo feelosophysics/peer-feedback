@@ -60,6 +60,8 @@
     .bar { height: 6px; margin-top: 16px; border-radius: 3px; background: #e5e8eb; overflow: hidden; }
     .bar i { display: block; height: 100%; width: 100%; background: #3182f6; }
     .center { text-align: center; }
+    #qrNote { white-space: pre-line; }
+    .save-now { margin: 14px 0 0; padding: 12px 14px; border-radius: 12px; background: #e5f8f0; color: #027a4a; font-size: 15px; text-align: center; }
   </style>
 </head>
 <body>
@@ -81,10 +83,10 @@
         <summary>여기에 키를 넣어도 안전한가요?</summary>
         <ul>
           <li><b>이 페이지는 인터넷으로 아무것도 보내지 못해요.</b> 보안 설정으로 모든 전송을 막아 두어서, 키는 이 화면에서 QR 그림으로만 바뀌어요.</li>
-          <li><b>QR은 2분 뒤, 또는 다른 앱으로 넘어가면 지워져요.</b></li>
+          <li><b>QR 화면은 2분 뒤, 또는 다른 앱으로 넘어가면 지워져요.</b></li>
           <li><b>QR을 읽은 컴퓨터는</b> 키를 그 탭에만 두고 Google에만 보내며, 30분 동안 쓰지 않거나 5시간이 지나면 지워요.</li>
         </ul>
-        <p class="faq-warn">QR 안에는 키가 그대로 들어 있어요. 캡처하거나 남에게 보여 주지 마세요.</p>
+        <p class="faq-warn">QR 안에는 키가 그대로 들어 있어요. QR을 사진으로 남겼다면 그 사진은 키와 같으니 다른 사람에게 보내지 마세요.</p>
       </details>
       <div class="grow"></div>
       <div class="bottom">
@@ -94,14 +96,15 @@
     </div>
 
     <div id="qrWrap" class="hidden">
-      <h1 class="center">앱을 연 컴퓨터 카메라에 비춰 주세요</h1>
-      <p class="sub center">화면 밝기를 올리면 잘 읽혀요.</p>
+      <h1 id="qrTitle" class="center">앱을 연 컴퓨터 카메라에 비춰 주세요</h1>
+      <p id="qrSub" class="sub center">화면 밝기를 올리면 잘 읽혀요.</p>
       <div class="qr-box"><canvas id="qrCanvas" aria-label="API 키 QR"></canvas></div>
+      <p id="qrSave" class="save-now hidden"><b>지금 스크린샷을 찍어 두세요.</b><br />다음부터 컴퓨터 카메라에 이 사진을 보여 주면 돼요.</p>
       <div class="bar" aria-hidden="true"><i id="qrBar"></i></div>
       <p id="qrTimer" class="fine center" style="margin-top:8px"></p>
       <div class="grow"></div>
       <div class="bottom">
-        <p class="fine center">QR 화면을 저장하거나 캡처하지 마세요. 사진은 클라우드에 백업될 수 있고, QR에는 키가 그대로 들어 있어요.</p>
+        <p id="qrNote" class="fine center">스크린샷으로 남겨 두면 다음에도 쓸 수 있어요. 그 사진은 키와 같으니 다른 사람에게 보내지 마세요.</p>
         <button id="btnClear" class="secondary" type="button">지금 지우기</button>
       </div>
     </div>

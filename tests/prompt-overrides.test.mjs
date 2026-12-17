@@ -36,29 +36,33 @@ const drafts = [
   { from: "화자2", to: "화자1", text: "b" }
 ];
 
-// ── 기본값: 지시문 고치기 기능을 넣기 전과 같은 글 ──
+// ── 기본값: 일부러 바꾸지 않는 한 그대로인 글 ──
 
-// 기능을 넣기 직전(2026-12-17)의 말투. 이때 사용자가 두 대목(이름 부르기, 가벼운 표현 금지)을 뺐다.
-const TONE_BEFORE =
-  "정중한 해요체로 씁니다. 상대 이름을 알면 이름을 불러 시작합니다. 사실을 중심에 두고, 실제로 인상 깊었던 대목에서는 그 사실에 기대어 솔직하게 감탄해도 됩니다. 감탄을 과장하거나 연달아 늘어놓지 않고, 근거 없는 응원이나 'ㅎㅎ' 같은 가벼운 표현은 넣지 않습니다.";
-const hashWithOldTone = (text) => createHash("sha256").update(text.split(DEFAULT_TONE_INSTRUCTION).join(TONE_BEFORE)).digest("hex").slice(0, 16);
+const hashOf = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
-test("the default tone dropped only the two sentences the user removed", () => {
+test("the default tone says what to do instead of listing what to avoid", () => {
   assert.equal(
     DEFAULT_TONE_INSTRUCTION,
-    "정중한 해요체로 씁니다. 사실을 중심에 두고, 실제로 인상 깊었던 대목에서는 그 사실에 기대어 솔직하게 감탄해도 됩니다. 감탄을 과장하거나 연달아 늘어놓지 않습니다."
+    "정중한 해요체로 씁니다. 사실을 중심에 두고, 실제로 인상 깊었던 대목에서는 그 사실에 기대어 솔직하게 감탄해도 됩니다. 감탄은 꼭 필요한 한두 곳에 담백하게 둡니다."
   );
 });
 
-test("with no edits every builder sends the same text as before the feature, apart from the tone", () => {
-  // 기능을 넣기 전 코드의 출력에서 뜬 해시다. 지시문을 일부러 바꿨다면 이 값을 새로 떠서 고친다.
+test("the default rules keep the fact rule and drop the lists of banned phrases", () => {
+  assert.ok(DRAFT_RULES_BODY.includes(FACT_RULE));
+  assert.doesNotMatch(DRAFT_RULES_BODY, /상투어|"인상 깊었어요"|평가 항목 중심으로 쓰지 않습니다/);
+  assert.match(DRAFT_RULES_BODY, /평가란은 마크다운을 그리지 못하고/);
+  assert.match(DRAFT_RULES_BODY, /"화자1"·"화자2"는 대본을 정리하려고 붙인 표시라/);
+});
+
+test("with no edits every builder sends the default text unchanged", () => {
+  // 2026-12-18에 금지형 문장을 정리한 뒤의 출력에서 뜬 해시다. 지시문을 일부러 바꿨다면 이 값을 새로 떠서 고친다.
   const before = {
-    fullDefault: "8c5e6d67d2dde465",
-    fullAll: "125f5b9760604b84",
-    refineRequest: "913196afed49cb1d",
-    refinePlain: "972f631db87f085f",
-    web: "63e013b9a1ba672b",
-    webPlain: "913f77ea139cc768"
+    fullDefault: "9c53e545c1bdb052",
+    fullAll: "6071f0cd04d2cc3d",
+    refineRequest: "c4207111c57a6d29",
+    refinePlain: "349c365f25c89535",
+    web: "7d51253c08cefc00",
+    webPlain: "a122ba10ce5b66a9"
   };
   const now = {
     fullDefault: buildFullAnalysisPrompt({ numberedTranscript: transcript }).system,
@@ -70,7 +74,7 @@ test("with no edits every builder sends the same text as before the feature, apa
   };
   for (const [name, text] of Object.entries(now)) {
     assert.equal(text.split(DEFAULT_TONE_INSTRUCTION).length, 2, `${name}: 말투는 한 번만 들어간다`);
-    assert.equal(hashWithOldTone(text), before[name], name);
+    assert.equal(hashOf(text), before[name], name);
   }
   // 빈 edits, 비운 구역, 기본 글과 같은 구역은 모두 기본과 같다
   for (const edits of [{}, { tone: "   " }, { rules: DRAFT_RULES_BODY, tone: DEFAULT_TONE_INSTRUCTION }]) {
@@ -128,7 +132,7 @@ test("edits reach the full, refine and web prompts, and nothing else", () => {
     assert.ok(text.includes(`${DRAFT_FORMAT_EXAMPLE_HEADING}\n내 형식 예시`));
     assert.doesNotMatch(text, /정중한 해요체/);
     assert.doesNotMatch(text, /감상이 아니라 사실을 씁니다/);
-    assert.doesNotMatch(text, /지우님/);
+    assert.doesNotMatch(text, /캐시 미션 설명 잘 들었어요/);
     // 잠근 구역은 그대로다
     assert.match(text, /공백 포함 1800자를 넘지 않게/);
     assert.match(text, /입력란 상한은 2000자/);
@@ -136,7 +140,7 @@ test("edits reach the full, refine and web prompts, and nothing else", () => {
   // 한 구역만 고치면 나머지는 기본 글
   const toneOnly = buildFullAnalysisPrompt({ numberedTranscript: transcript, edits: { tone: "반말" } }).system;
   assert.match(toneOnly, /감상이 아니라 사실을 씁니다/);
-  assert.match(toneOnly, /지우님/);
+  assert.match(toneOnly, /캐시 미션 설명 잘 들었어요/);
   // 다시 쓰기의 자유 요청은 고친 말투보다 앞선다
   assert.match(refine, /\[사용자 요청\]을 따릅니다\. 요청이 말투를 정하지 않으면 다음 기본 말투로 씁니다\. 반말로 편하게 씁니다\./);
   assert.match(refine, /\[사용자 요청 — [^\n]*\n더 짧게/);

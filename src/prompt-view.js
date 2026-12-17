@@ -2,12 +2,13 @@
 // 보이는 글은 프롬프트 빌더가 쓰는 구역 목록(fullAnalysisSections)에서 그대로 온다. 화면용 글을 따로 두지 않는다.
 import { PROMPT_EDITABLE, cleanEdit, fullAnalysisSections } from "./prompts.js";
 import { lacksFactRule } from "./prompt-overrides.js";
+import { CARRY_MAX_CHARS } from "./qr-carry.js";
 
 // 고칠 수 있는 구역: 창에 보이는 순서대로
 const EDITABLE_INFO = {
-  tone: { title: "말투·표현", hint: "예: 반말로, 더 담백하게, 이름 대신 ‘동료님’으로" },
-  rules: { title: "초안 작성 규칙", hint: "한 줄이 규칙 하나예요." },
-  example: { title: "형식 예시", hint: "AI가 구조만 참고해요." }
+  tone: { hint: "예: 반말로, 더 담백하게, 이름 대신 ‘동료님’으로" },
+  rules: { hint: "한 줄이 규칙 하나예요." },
+  example: { hint: "AI가 구조만 참고해요." }
 };
 
 // 잠근 구역 묶음: 이름과 잠근 이유. off는 지금 설정에서 보내지 않을 때의 안내.
@@ -39,18 +40,23 @@ function node(tag, className, ...children) {
 }
 
 /**
- * el: 화면 요소 모음(promptDialog, promptContext, promptList, promptState, btnPromptResetAll, btnPromptClose)
+ * el: 화면 요소 모음(promptDialog, promptContext, promptList, promptState, btnPromptResetAll, btnPromptClose, btnCarry, btnCarryLoad, carryGauge, carryGaugeText)
  * overrides: createPromptOverrides 결과 · getContext(): { mission, unlabeled, memo, noKey } 지금 설정
  * onChange(): 고친 구역이 바뀔 때마다(첫 화면 표시를 맞추는 데 쓴다)
+ * carry: { measure(): Promise<보관용 QR에 적을 글자 수>, open(), load() } 고친 지시를 QR로 가져가기·불러오기
  */
-export function createPromptEditor({ el, overrides, getContext, onChange = () => {} }) {
+export function createPromptEditor({ el, overrides, getContext, onChange = () => {}, carry }) {
+  let measureSeq = 0;
+  const firstLine = (text) => String(text).split("\n").find((line) => line.trim()) || "";
+  const head = (title, preview) => node("span", "pe-head", node("b", "", title), preview);
   // 고칠 수 있는 구역의 화면 요소: key → { details, tag, area, count, reset, warn }
   const parts = new Map();
 
   function editableSection(section) {
     const { key, fixed, body } = section;
-    const info = EDITABLE_INFO[key];
+    const info = { ...EDITABLE_INFO[key], title: PROMPT_EDITABLE[key].title };
     const max = PROMPT_EDITABLE[key].maxChars;
+    const preview = node("small", "pe-preview");
     const tag = node("i", "pe-tag");
     const area = node("textarea", `pe-area pe-area-${key}`);
     area.value = body;
@@ -72,7 +78,7 @@ export function createPromptEditor({ el, overrides, getContext, onChange = () =>
       warn.setAttribute("role", "status");
       area.after(warn);
     }
-    const details = node("details", "pe-sec", node("summary", "", node("span", "", info.title), tag), body_);
+    const details = node("details", "pe-sec", node("summary", "", head(info.title, preview), tag), body_);
     details.dataset.key = key;
 
     area.addEventListener("input", () => {
@@ -92,7 +98,7 @@ export function createPromptEditor({ el, overrides, getContext, onChange = () =>
       onChange();
       area.focus();
     });
-    parts.set(key, { details, tag, area, count, reset, warn });
+    parts.set(key, { details, tag, area, count, reset, warn, preview });
     return details;
   }
 
@@ -105,7 +111,7 @@ export function createPromptEditor({ el, overrides, getContext, onChange = () =>
     const details = node(
       "details",
       `pe-sec${sent ? "" : " is-off"}`,
-      node("summary", "", node("span", "", info.title), tag),
+      node("summary", "", head(info.title, node("small", "pe-preview", firstLine(text))), tag),
       node("div", "pe-body", node("pre", "pe-pre", text), node("div", "pe-tools", node("span", "", note)))
     );
     details.dataset.key = group;
@@ -125,8 +131,8 @@ export function createPromptEditor({ el, overrides, getContext, onChange = () =>
 
   /** 지금 설정으로 창을 다시 그린다(펼쳐 둔 구역은 그대로 둔다). */
   function render() {
+    // 처음에는 모두 접어 둔다: 세 구역이 똑같이 펼칠 수 있는 줄로 보이게.
     const open = new Set([...el.promptList.querySelectorAll("details[open]")].map((d) => d.dataset.key));
-    if (!el.promptList.childElementCount) open.add("tone");
     const ctx = getContext();
     const sections = fullAnalysisSections({ mission: ctx.mission, unlabeled: ctx.unlabeled, memo: ctx.memo, edits: overrides.get() });
     parts.clear();
@@ -159,12 +165,43 @@ export function createPromptEditor({ el, overrides, getContext, onChange = () =>
       p.tag.className = `pe-tag ${changed ? "is-changed" : "is-edit"}`;
       p.reset.disabled = !changed;
       p.count.textContent = `${p.area.value.length}/${PROMPT_EDITABLE[key].maxChars}자`;
+      p.preview.textContent = firstLine(p.area.value);
       // 비운 칸은 기본 글을 쓰므로 경고하지 않는다.
       if (p.warn) p.warn.classList.toggle("hidden", !changed || !lacksFactRule(edits[key]));
     }
     const n = Object.keys(edits).length;
     el.promptState.textContent = n ? `${n}곳을 고쳤어요. 30분 동안 쓰지 않으면 기본으로 돌아가요.` : "기본 지시를 쓰고 있어요.";
     el.btnPromptResetAll.disabled = n === 0;
+    refreshCarry(n);
+  }
+
+  /** 고친 양이 QR 한 장에 담기는지 눈금으로 보여 준다. 재는 일이 비동기라 가장 나중에 잰 값만 쓴다. */
+  async function refreshCarry(n) {
+    const seq = (measureSeq += 1);
+    el.carryGauge.classList.toggle("hidden", n === 0);
+    el.carryGaugeText.classList.toggle("hidden", n === 0);
+    if (n === 0) {
+      el.btnCarry.disabled = true;
+      return;
+    }
+    let chars = 0;
+    try {
+      chars = await carry.measure();
+    } catch {
+      chars = Infinity; // 이 브라우저는 압축을 못 한다
+    }
+    if (seq !== measureSeq) return;
+    const over = chars > CARRY_MAX_CHARS;
+    const pct = Math.round((chars / CARRY_MAX_CHARS) * 100);
+    el.carryGauge.classList.toggle("is-over", over);
+    el.carryGauge.firstElementChild.style.width = `${Math.min(100, pct)}%`;
+    el.carryGaugeText.classList.toggle("is-over", over);
+    el.carryGaugeText.textContent = !Number.isFinite(chars)
+      ? "이 브라우저에서는 QR로 가져갈 수 없어요."
+      : over
+        ? `QR 한 장에 담기엔 길어요(${pct}%). 고친 글을 줄이면 담을 수 있어요. 여기서는 그대로 쓸 수 있어요.`
+        : `QR에 담기는 양: ${pct}%`;
+    el.btnCarry.disabled = over;
   }
 
   el.btnPromptResetAll.addEventListener("click", () => {
@@ -174,6 +211,8 @@ export function createPromptEditor({ el, overrides, getContext, onChange = () =>
     onChange();
   });
   el.btnPromptClose.addEventListener("click", () => el.promptDialog.close());
+  el.btnCarry.addEventListener("click", () => carry.open());
+  el.btnCarryLoad.addEventListener("click", () => carry.load());
   // 적는 대로 저장되므로 바깥을 눌러도 닫는다.
   el.promptDialog.addEventListener("click", (e) => {
     if (e.target === el.promptDialog) el.promptDialog.close();

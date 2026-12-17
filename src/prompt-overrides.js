@@ -61,6 +61,8 @@ export function createPromptOverrides({ storage, now = () => Date.now(), idleMs 
       write({ ...read().edits, [key]: text });
     },
     reset: (key) => overrides.set(key, ""),
+    /** 고친 구역을 통째로 바꾼다(QR에서 불러올 때). 섞지 않는다: 담겨 있지 않은 구역은 기본으로 돌아간다. */
+    replace: (edits) => write(edits || {}),
     /** 화면을 쓰는 중이거나 녹음·정리 중. 고친 구역이 없으면 미룰 것도 없다. */
     touch() {
       const { edits } = read();

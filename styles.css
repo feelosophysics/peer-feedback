@@ -131,6 +131,16 @@ code { font-size: 0.9em; padding: 1px 6px; border-radius: 6px; background: var(-
 .row-select:hover { border-color: var(--border-strong); }
 .row-select:focus { outline: none; border-color: var(--primary); }
 .row-select:disabled { cursor: not-allowed; opacity: 0.6; }
+/* 창을 여는 단추가 든 줄: 고르는 칸과 같은 테두리, 화살표는 ›(다른 화면이 열림) */
+.row-btn {
+  display: inline-flex; align-items: center; gap: 8px; padding: 9px 12px 9px 14px;
+  border: 1.5px solid var(--border); border-radius: 12px; background: var(--surface-alt);
+  font: inherit; font-size: 15px; color: var(--text); white-space: nowrap; cursor: pointer;
+}
+.row-btn:hover { border-color: var(--border-strong); }
+.row-btn i { font-style: normal; color: var(--text-sub); }
+.row-btn.is-on { border-color: var(--primary); color: var(--primary); font-weight: 600; }
+.row-btn.is-on i { color: var(--primary); }
 
 /* 키 있음·없음 고르기 */
 .way { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
@@ -326,8 +336,12 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
 .pe-sec > summary::-webkit-details-marker { display: none; }
 .pe-sec > summary::before { content: "▸"; color: var(--text-subtle); transition: transform 0.15s; }
 .pe-sec[open] > summary::before { transform: rotate(90deg); }
-.pe-sec > summary span { flex: 1; }
-.pe-sec.is-off > summary span { color: var(--text-sub); }
+.pe-head { flex: 1; min-width: 0; }
+.pe-head b { display: block; font-weight: 600; }
+/* 접힌 구역은 글의 첫 줄을 흐리게 보여 준다 */
+.pe-preview { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 400; color: var(--text-subtle); }
+.pe-sec[open] .pe-preview { display: none; }
+.pe-sec.is-off .pe-head b { color: var(--text-sub); }
 .pe-tag { padding: 0 8px; border-radius: 7px; font-size: 12px; font-style: normal; font-weight: 600; line-height: 22px; white-space: nowrap; }
 .pe-tag.is-edit { background: var(--primary-soft); color: var(--primary-hover); }
 .pe-tag.is-changed { background: var(--primary); color: #fff; }
@@ -347,6 +361,19 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
 .pe-tools button { flex: none; }
 .pe-count { font-variant-numeric: tabular-nums; }
 .pe-warn { margin: 8px 0 0; padding: 9px 12px; border-radius: 10px; background: var(--warn-soft); color: #8a4b00; font-size: 13.5px; }
+.pe-carry { padding: 12px 0 10px; border-top: 1px solid var(--border); }
+.pe-carry-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 14px; }
+.pe-carry-top small { display: block; font-size: 13px; color: var(--text-subtle); }
+.pe-gauge { height: 6px; margin-top: 10px; border-radius: 3px; background: var(--border); overflow: hidden; }
+.pe-gauge i { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--primary); transition: width 0.2s; }
+.pe-gauge.is-over i { background: var(--danger); }
+.pe-gauge-text { margin: 4px 0 0; font-size: 13px; color: var(--text-sub); }
+.pe-gauge-text.is-over { color: var(--danger); font-weight: 600; }
+.carry-box { display: flex; align-items: center; gap: 20px; margin: 14px 0; }
+.carry-qr { flex: none; width: 220px; height: 220px; border-radius: 12px; overflow: hidden; background: #fff; }
+.carry-qr svg { display: block; width: 100%; height: 100%; }
+.carry-steps { margin: 0; padding-left: 20px; font-size: 15px; }
+.carry-steps li + li { margin-top: 8px; }
 .pe-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 13px; color: var(--text-subtle); }
 .pe-foot-actions { display: flex; flex: none; gap: 6px; }
 

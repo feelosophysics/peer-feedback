@@ -1,7 +1,9 @@
 // 키 연결 창 동작: 다른 기기(폰·노트북)에 띄운 QR을 웹캠으로 읽거나 붙여넣은 키를 이 탭에만 넣고, 끝내기·미사용·최대 보관 시간 초과 때 지운다.
+// 가져가기 QR(키와 고친 지시를 함께 담은 QR, qr-carry.js)도 여기서 읽는다: 키는 연결하고 고친 지시는 onCarry로 넘긴다.
 // 여러 사람이 쓰는 PC라 붙여넣은 키도 QR 키와 같은 규칙(qr-key.js)으로 보관한다. 앱 쪽 처리는 app.js가 맡는다(onApply / onEnd).
 import { GEMINI_DEFAULT_BASE_URL } from "./constants.js";
 import { extractApiKey, parseKeyQrPayload } from "./qr-key.js";
+import { carryDateLabel, parseCarry } from "./qr-carry.js";
 import { checkGeminiKey } from "./provider-gemini.js";
 import { isGeminiBaseUrl } from "./utils.js";
 
@@ -24,7 +26,8 @@ function cameraErrorMessage(err) {
   return `카메라를 켜지 못했습니다 (${err?.message || name || "알 수 없는 오류"}).`;
 }
 
-export function createQrKeyController({ el, session, onApply, onEnd, onLog, isWorking = () => false }) {
+/** onCarry(edits): 가져가기 QR의 고친 지시를 받아 통째로 바꾸고, 바꾼 구역 이름("말투·표현, …")을 돌려준다(없으면 "") */
+export function createQrKeyController({ el, session, onApply, onEnd, onLog, onCarry = () => "", isWorking = () => false }) {
   let stream = null;
   let scanTimer = null;
   let scanDeadline = 0;
@@ -66,6 +69,8 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isWo
     el.qrKeyVideo.srcObject = null;
     el.qrKeyScanner.classList.add("hidden");
     el.btnQrKeyStart.disabled = false;
+    // 연결된 채로 QR을 읽던 중이었으면 연결됨 화면으로 돌아간다.
+    if (tickTimer) el.qrKeyActive.classList.remove("hidden");
     syncPanels();
   }
 
@@ -91,7 +96,8 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isWo
     el.btnQrKeyStart.disabled = true;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
+        // 촘촘한 QR은 해상도가 높아야 읽힌다(2026-12-18 iMac 시험: 600바이트 QR이 1920x1080에서 1초 안팎, 1280x720에서 7.6초).
+        video: { facingMode: "user", width: { ideal: 1920 }, height: { ideal: 1080 } },
         audio: false
       });
     } catch (err) {
@@ -101,6 +107,7 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isWo
     }
 
     el.qrKeyScanner.classList.remove("hidden");
+    el.qrKeyActive.classList.add("hidden");
     syncPanels();
     el.qrKeyVideo.srcObject = stream;
     try {
@@ -108,7 +115,7 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isWo
     } catch {
       // 자동 재생이 막혀도 detect는 프레임이 들어오면 동작한다
     }
-    setStatus("키 QR을 카메라에 비춰 주세요.");
+    setStatus("QR을 카메라에 비춰 주세요.");
     scanDeadline = Date.now() + SCAN_TIMEOUT_MS;
 
     let busy = false;
@@ -132,6 +139,12 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isWo
           if (parsed) {
             stopScan();
             connect(parsed);
+            return;
+          }
+          const carry = await parseCarry(code.rawValue);
+          if (carry) {
+            stopScan();
+            receiveCarry(carry);
             return;
           }
         }
@@ -196,7 +209,7 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isWo
 
   let checking = false;
 
-  /** 받은 키를 Google에 한 번 확인한 뒤 보관한다. 거절된 키는 넣지 않고, 확인을 못 했으면 넣되 알린다. */
+  /** 받은 키를 Google에 한 번 확인한 뒤 보관한다. 거절된 키는 넣지 않고, 확인을 못 했으면 넣되 알린다. 돌려줌: false | "ok" | "unknown" */
   async function connect(parsed) {
     if (checking) return false;
     checking = true;
@@ -212,11 +225,39 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isWo
       if (result === "unknown") {
         setStatus("인터넷이나 Google 서버 문제로 키가 맞는지 확인하지 못했어요. 일단 연결해 두고, 틀리면 정리할 때 알려 드려요.", "warn");
       }
-      return true;
+      return result === "unknown" ? "unknown" : "ok";
     } finally {
       checking = false;
       el.btnApplyKey.disabled = false;
     }
+  }
+
+  /**
+   * 가져가기 QR을 받는다. 키가 들어 있으면 연결하고, 고친 지시는 키가 거절돼도 불러온다(키 없이도 쓸 수 있으므로).
+   * 기본 글이 그 뒤 바뀐 QR(stale)은 줄 번호가 어긋나 고친 지시를 불러오지 못한다.
+   */
+  async function receiveCarry(carry) {
+    const when = carryDateLabel(carry.date);
+    const notes = [];
+    let warn = false;
+    if (carry.apiKey) {
+      const result = await connect({ baseUrl: GEMINI_DEFAULT_BASE_URL, apiKey: carry.apiKey });
+      if (result === false && checking) return; // 다른 키를 확인하는 중
+      if (result === "ok") notes.push("키를 연결했어요.");
+      else if (result === "unknown") notes.push("키가 맞는지는 확인하지 못했지만 일단 연결했어요.");
+      else notes.push(`키가 맞지 않아요.${when ? ` ${when}에 만든 QR이에요.` : ""} 그 뒤에 키를 새로 받았다면 QR도 새로 만들어 주세요.`);
+      warn = result !== "ok";
+    }
+    if (carry.stale) {
+      notes.push("앱의 기본 지시가 바뀌어 고친 지시는 불러오지 못했어요. 다시 고친 뒤 QR을 새로 만들어 주세요.");
+      warn = true;
+    } else {
+      const titles = onCarry(carry.edits);
+      notes.push(titles ? `고친 지시(${titles})를 불러왔어요.` : "고친 지시는 들어 있지 않았어요.");
+    }
+    if (when && !warn) notes.push(`${when}에 만든 QR이에요.`);
+    setStatus(notes.join(" "), warn ? "warn" : "ok");
+    onLog?.(notes.join(" "), warn ? "warn" : "ok");
   }
 
   /** 붙여넣은 글에서 키만 꺼내 확인한 뒤 QR 키와 같은 규칙으로 이 탭에 보관한다. 연결되면 true */
@@ -282,5 +323,5 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, isWo
     return Boolean(rec);
   }
 
-  return { bind, restore, end, isActive, useKey, stopScan, applyManual, setStatus };
+  return { bind, restore, end, isActive, useKey, startScan, stopScan, applyManual, setStatus };
 }
