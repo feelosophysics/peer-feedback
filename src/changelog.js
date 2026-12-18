@@ -6,6 +6,12 @@ export const CHANGE_KINDS = { new: "새 기능", fast: "더 빠르게", better: 
 
 export const RELEASES = [
   {
+    at: "2026-12-19T03:03:00+09:00",
+    changes: [
+      { kind: "better", title: "첫 화면의 최근 업데이트에 말머리와 날짜·시각이 보여요", desc: "‘고침’·‘개선’ 같은 말머리와 함께 ‘2026년 12월 19일 (토) 02:32’처럼 연도·요일·시각까지 적어요. 한 번에 여러 가지가 바뀌었으면 ‘외 N개’로 알려 줘요." }
+    ]
+  },
+  {
     at: "2026-12-19T02:32:00+09:00",
     changes: [
       { kind: "fix", title: "미션 고르는 창에 ‘도구’·‘심화’가 겹쳐 보이지 않아요", desc: "미션을 고르지 않고 창을 닫은 뒤 ‘녹음 시작’을 다시 누르면, 미션 목록에 ‘도구’·‘심화’ 제목이 여러 번 쌓여 보였어요. 이제 몇 번을 열어도 한 번씩만 보여요." },
@@ -176,6 +182,12 @@ export function formatReleaseWeekday(at) {
 export function formatReleaseTime(at) {
   const t = partsOf(at, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   return `${t.hour}:${t.minute}`;
+}
+
+/** 첫 화면 카드용 "2026년 12월 19일 (토) 02:32": 연도·요일·시각을 늘 적는다(2026-12-19 사용자 요청) */
+export function formatReleaseStamp(at) {
+  const d = partsOf(at, { year: "numeric", month: "numeric", day: "numeric" });
+  return `${d.year}년 ${d.month}월 ${d.day}일 (${formatReleaseWeekday(at)}) ${formatReleaseTime(at)}`;
 }
 
 /** 같은 날 배포를 한 묶음으로: [{ date, weekday, releases }] (순서는 그대로) */

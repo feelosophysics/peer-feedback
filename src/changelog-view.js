@@ -1,5 +1,5 @@
 // 업데이트 내역 화면: 첫 화면의 한 줄과, 누르면 열리는 시트의 시간순 목록.
-import { CHANGE_KINDS, RELEASES, formatReleaseDate, formatReleaseTime, groupByDate } from "./changelog.js";
+import { CHANGE_KINDS, RELEASES, formatReleaseStamp, formatReleaseTime, groupByDate } from "./changelog.js";
 
 // 최근 며칠만 펼쳐 두고 나머지는 접는다.
 const OPEN_DAYS = 2;
@@ -26,9 +26,13 @@ function daySection({ date, weekday, releases }) {
 
 /** el: 화면 요소 모음(btnChangelog, changelogLatest, changelogDate, changelogDialog, changelogList) */
 export function setupChangelog(el, releases = RELEASES) {
+  // 첫 화면 카드: 가장 최근 배포의 첫 항목을 말머리와 함께, 나머지는 개수만 알린다.
   const [latest] = releases;
-  el.changelogLatest.textContent = latest.changes[0].title;
-  el.changelogDate.textContent = formatReleaseDate(latest.at);
+  const [first, ...rest] = latest.changes;
+  el.changelogLatest.replaceChildren(node("span", `cl-tag is-${first.kind}`, CHANGE_KINDS[first.kind]), first.title);
+  if (rest.length) el.changelogLatest.append(" ", node("span", "cl-more", `외 ${rest.length}개`));
+  el.changelogDate.textContent = formatReleaseStamp(latest.at);
+  el.changelogDate.dateTime = latest.at;
 
   const days = groupByDate(releases).map(daySection);
   const older = days.slice(OPEN_DAYS);
