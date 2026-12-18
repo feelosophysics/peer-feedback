@@ -214,12 +214,12 @@ export function startWaveform(canvas, stream, getRecordingState) {
   };
 }
 
-/** 처음 화면의 미션 선택에 기본·심화 미션을 묶어 채우고, 기억해 둔 미션을 고른다. */
+/** 처음 화면의 미션 선택에 도구·심화 과정 미션을 묶어 채우고, 기억해 둔 미션을 고른다. */
 export function renderMissionOptions(el, missions, selectedId = "") {
   const select = el.missionSelect;
   select.length = 1; // 첫 칸 "선택 안 함"만 남긴다
   const groups = [
-    ["기본", missions.filter((m) => m.id.startsWith("B"))],
+    ["도구", missions.filter((m) => m.id.startsWith("B"))],
     ["심화", missions.filter((m) => m.id.startsWith("A"))]
   ];
   for (const [title, list] of groups) {
