@@ -74,7 +74,7 @@ test("extractGeminiText skips thought parts and explains blocked or empty replie
 test("geminiModelCandidates uses the newest-first chain for each task", () => {
   // 받아적기 순서는 전용 모델이 실패했을 때의 대체 순서라 초안·분석 1순위(Hydrogen)를 맨 뒤에 둔다.
   assert.deepEqual(geminiModelCandidates({ task: "transcribe" }), ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-4-hydrogen"]);
-  assert.deepEqual(geminiModelCandidates({}), ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview"]);
+  assert.deepEqual(geminiModelCandidates({}), ["gemini-4-hydrogen", "gemini-helium", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview"]);
 });
 
 test("callGeminiWithFallback moves on after 404 or an exhausted retry, and stops on key errors", async () => {

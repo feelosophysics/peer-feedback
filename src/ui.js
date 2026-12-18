@@ -215,7 +215,8 @@ export function startWaveform(canvas, stream, getRecordingState) {
 
 /** 미션 고르는 칸(처음 화면·미션 시트)에 도구·심화 과정 미션을 묶어 채우고, 기억해 둔 미션을 고른다. */
 export function renderMissionOptions(select, missions, selectedId = "") {
-  select.length = 1; // 첫 칸 "골라 주세요"만 남긴다
+  // 첫 칸 "골라 주세요"만 남긴다. length = 1은 option만 지우고 빈 optgroup을 남겨, 시트를 열 때마다 '도구'·'심화' 제목이 쌓였다.
+  select.replaceChildren(select.options[0]);
   const groups = [
     ["도구", missions.filter((m) => m.id.startsWith("B"))],
     ["심화", missions.filter((m) => m.id.startsWith("A"))]

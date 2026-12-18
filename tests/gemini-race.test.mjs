@@ -346,8 +346,10 @@ test("when every model sent together fails, the insurance model starts at once",
   assert.ok(Date.now() - t0 < 1000);
 });
 
-test("analysis sends hydrogen, 3.8 and 3.6 together and keeps a later insurance model", () => {
-  assert.equal(GEMINI_ANALYSIS_TOGETHER, 3);
+test("analysis sends hydrogen, helium, 3.8 and 3.6 together and keeps a later insurance model", () => {
+  assert.equal(GEMINI_ANALYSIS_TOGETHER, 4);
+  assert.deepEqual(GEMINI_ANALYSIS_MODELS.slice(0, 4), ["gemini-4-hydrogen", "gemini-helium", "gemini-3.8-flash", "gemini-3.6-flash"]);
+  assert.equal(GEMINI_ANALYSIS_MODELS.at(-1), "gemini-3-flash-preview");
   assert.ok(GEMINI_ANALYSIS_MODELS.length > GEMINI_ANALYSIS_TOGETHER);
 });
 
