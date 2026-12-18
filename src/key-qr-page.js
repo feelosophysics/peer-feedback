@@ -18,6 +18,7 @@ const qrBar = $("qrBar");
 
 let hideAt = 0;
 let timer = null;
+let saving = false; // 저장 창(공유 시트)이 떠 있는 동안에는 QR을 지우지 않는다
 
 function drawQr(text, mode = "Byte") {
   const qr = window.qrcode(0, "M");
@@ -97,7 +98,7 @@ async function showCarry(bytes) {
     return;
   }
   $("qrSave").classList.remove("hidden");
-  $("qrTitle").textContent = "내 지시 QR";
+  $("qrTitle").textContent = "내 키와 지시 QR";
   $("qrSub").textContent = "다음에 앱을 연 컴퓨터 카메라에 비추면 돼요.";
   $("qrNote").textContent = "";
   showQr();
@@ -106,11 +107,10 @@ async function showCarry(bytes) {
   if (!carry) return;
   const n = carry.edits ? Object.keys(carry.edits).length : 0;
   const when = carryDateLabel(carry.date);
-  if (carry.apiKey) $("qrTitle").textContent = "내 키와 지시 QR";
   $("qrNote").textContent = [
-    [when && `${when}에 만듦`, carry.apiKey && "키", n && `고친 지시 ${n}곳`].filter(Boolean).join(" · "),
-    carry.apiKey ? "이 사진은 키와 같아요. 다른 사람에게 보내지 마세요." : ""
-  ].filter(Boolean).join("\n");
+    [when && `${when}에 만듦`, "키", n && `고친 지시 ${n}곳`].filter(Boolean).join(" · "),
+    "이 사진은 키와 같아요. 다른 사람에게 보내지 마세요."
+  ].join("\n");
 }
 
 // 링크의 # 뒤에 묶음이 있으면 바로 QR을 그린다. 키가 주소에 남지 않도록 # 뒤는 곧바로 지운다.
@@ -120,6 +120,37 @@ if (carried) {
   showCarry(carried);
 }
 
+/**
+ * QR을 사진으로 저장한다. 폰에서는 공유 창을 띄워 ‘이미지 저장’으로 사진첩에 넣게 하고(파일 내려받기는 사진첩으로 가지 않는다),
+ * 공유를 못 하는 브라우저에서는 PNG 파일로 내려받는다.
+ */
+async function saveQr() {
+  const note = $("saveNote");
+  note.textContent = "";
+  const blob = await new Promise((resolve) => qrCanvas.toBlob(resolve, "image/png"));
+  if (!blob) return;
+  const file = new File([blob], "peer-feedback-qr.png", { type: "image/png" });
+  if (navigator.canShare?.({ files: [file] })) {
+    saving = true;
+    try {
+      await navigator.share({ files: [file] });
+      note.textContent = "공유 창에서 ‘이미지 저장’을 골랐다면 사진첩에 들어갔어요.";
+    } catch {
+      // 사용자가 공유 창을 닫음
+    } finally {
+      saving = false;
+    }
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = file.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  note.textContent = "QR을 파일로 내려받았어요.";
+}
+
+$("btnSaveQr").addEventListener("click", saveQr);
 $("btnMake").addEventListener("click", makeQr);
 $("btnClear").addEventListener("click", clearQr);
 keyInput.addEventListener("keydown", (e) => {
@@ -127,7 +158,7 @@ keyInput.addEventListener("keydown", (e) => {
 });
 // 다른 앱으로 넘어가면(앱 전환 화면 미리보기 등에 남지 않도록) QR을 지운다.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden" && timer) clearQr();
+  if (document.visibilityState === "hidden" && timer && !saving) clearQr();
 });
 window.addEventListener("pagehide", () => {
   keyInput.value = "";

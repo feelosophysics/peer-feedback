@@ -40,10 +40,10 @@ function node(tag, className, ...children) {
 }
 
 /**
- * el: 화면 요소 모음(promptDialog, promptContext, promptList, promptState, btnPromptResetAll, btnPromptClose, btnCarry, btnCarryLoad, carryGauge, carryGaugeText)
+ * el: 화면 요소 모음(promptDialog, promptContext, promptList, promptState, btnPromptResetAll, btnPromptClose, btnCarry, carryHelp, carryGauge, carryGaugeText)
  * overrides: createPromptOverrides 결과 · getContext(): { mission, unlabeled, memo, noKey } 지금 설정
  * onChange(): 고친 구역이 바뀔 때마다(첫 화면 표시를 맞추는 데 쓴다)
- * carry: { measure(): Promise<보관용 QR에 적을 글자 수>, open(), load() } 고친 지시를 QR로 가져가기·불러오기
+ * carry: { hasKey(), measure(): Promise<보관용 QR에 적을 글자 수>, open() } 고친 지시를 키와 함께 QR로 가져가기
  */
 export function createPromptEditor({ el, overrides, getContext, onChange = () => {}, carry }) {
   let measureSeq = 0;
@@ -178,9 +178,14 @@ export function createPromptEditor({ el, overrides, getContext, onChange = () =>
   /** 고친 양이 QR 한 장에 담기는지 눈금으로 보여 준다. 재는 일이 비동기라 가장 나중에 잰 값만 쓴다. */
   async function refreshCarry(n) {
     const seq = (measureSeq += 1);
-    el.carryGauge.classList.toggle("hidden", n === 0);
-    el.carryGaugeText.classList.toggle("hidden", n === 0);
-    if (n === 0) {
+    // 가져가기 QR은 키 QR에 지시를 함께 담는 것이라, 키를 연결한 사람만 쓴다.
+    const ready = n > 0 && carry.hasKey();
+    el.carryHelp.textContent = carry.hasKey()
+      ? "키와 함께 QR 한 장으로 폰에 담아 두면, 다음에 스캔 한 번으로 불러와요."
+      : "키를 연결하면 고친 지시를 키와 함께 QR 한 장에 담아 갈 수 있어요.";
+    el.carryGauge.classList.toggle("hidden", !ready);
+    el.carryGaugeText.classList.toggle("hidden", !ready);
+    if (!ready) {
       el.btnCarry.disabled = true;
       return;
     }
@@ -212,7 +217,6 @@ export function createPromptEditor({ el, overrides, getContext, onChange = () =>
   });
   el.btnPromptClose.addEventListener("click", () => el.promptDialog.close());
   el.btnCarry.addEventListener("click", () => carry.open());
-  el.btnCarryLoad.addEventListener("click", () => carry.load());
   // 적는 대로 저장되므로 바깥을 눌러도 닫는다.
   el.promptDialog.addEventListener("click", (e) => {
     if (e.target === el.promptDialog) el.promptDialog.close();

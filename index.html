@@ -13,7 +13,7 @@
       <button id="btnHome" class="topbar-title" type="button" title="처음 화면으로">동료평가 피드백</button>
       <div class="topbar-right">
         <button id="btnMemo" class="memo-btn" type="button" aria-expanded="false" aria-controls="memoPanel" title="메모장 여닫기">메모</button>
-        <button id="connectionChip" class="conn-chip" type="button" title="키 연결 열기">키 없음 · 연결하기</button>
+        <button id="connectionChip" class="conn-chip" type="button" title="Gemini API 키 연결 열기">Gemini API 키 없음 · 연결하기</button>
       </div>
     </header>
 
@@ -49,35 +49,23 @@
             <option value="">선택 안 함</option>
           </select>
         </label>
-        <!-- 초안을 쓸 때 AI가 받는 글을 보고 고치는 창. 고친 구역이 있으면 파란 글씨로 알린다(src/prompt-view.js) -->
-        <!-- 미션 줄처럼 테두리 있는 칸만 눌린다. 목록이 펼쳐지는 칸(▾)과 달리 창이 열리는 단추라 ›를 쓴다 -->
-        <div class="list-row is-static">
-          <span>AI에게 보내는 지시</span>
-          <button id="btnPromptEdit" class="row-btn" type="button" aria-haspopup="dialog"><span id="promptEditValue">기본 · 보기</span><i aria-hidden="true">›</i></button>
-        </div>
       </div>
 
-      <!-- 키가 없을 때만: 무엇이 달라지는지 보고 고른 뒤 시작한다 -->
-      <fieldset id="wayChoice" class="way hidden">
-        <legend>어떻게 쓸까요?</legend>
-        <label class="way-card">
-          <input id="wayKey" type="radio" name="way" value="key" />
-          <span><b>키 연결하고 초안까지 <span class="tag-rec">추천</span></b><small>Gemini가 두 사람을 나눠 받아적고, 초안 두 개와 대화 돌아보기를 써요.</small></span>
-        </label>
-        <label class="way-card">
-          <input id="wayNone" type="radio" name="way" value="none" />
-          <span><b>키 없이 대본만</b><small>Chrome 음성인식이 받아적어요. 누가 말했는지는 나누지 않아요. 초안은 대본을 ChatGPT 등에 붙여넣어 받아요.</small></span>
-        </label>
-        <details class="way-why">
-          <summary>키는 왜 필요해요?</summary>
-          <p>초안을 쓰는 AI(Gemini)를 부를 때 필요해요. 이 앱은 서버가 없어서 각자의 키를 써요. Google AI Studio에서 무료로 만들 수 있어요.</p>
-        </details>
-      </fieldset>
-
-      <button id="btnStartRec" class="btn-cta" type="button">녹음 시작</button>
-      <p id="promptEditNote" class="fine center hidden">고친 지시는 30분 동안 쓰지 않으면 기본으로 돌아가요.</p>
+      <!-- 첫 화면에서 할 일은 이것 하나다. 키가 없으면 누른 뒤에 쓰는 방식을 묻는다(wayDialog) -->
+      <button id="btnStartRec" class="rec-start" type="button">
+        <span class="rec-circle" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor" />
+            <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" />
+          </svg>
+        </span>
+        <span class="rec-label">녹음 시작</span>
+      </button>
       <p id="consentNote" class="fine center consent-note"></p>
-      <p id="wayLaterNote" class="fine center hidden"><b>키는 나중에 연결해도 돼요.</b> 녹음이 남아 있는 동안에는 초안까지 다시 정리할 수 있어요.</p>
+
+      <!-- AI에게 보내는 지시는 녹음이 끝난 뒤(정리 중·결과 화면)에 보여 준다. 여기서는 고친 지시가 남아 있을 때만 알린다:
+           여러 사람이 쓰는 컴퓨터라 앞사람이 고친 지시가 모르는 사이 쓰이지 않게, QR로 불러온 지시가 들어왔는지 보이게. -->
+      <p id="promptEditNote" class="fine center hidden"><b id="promptEditCount"></b>을 쓰고 있어요. 30분 동안 쓰지 않으면 기본으로 돌아가요. <button id="btnPromptEdit" class="btn-link" type="button" data-prompt-open>보기</button></p>
 
       <button id="btnChangelog" class="changelog-row" type="button" aria-haspopup="dialog">
         <span class="changelog-text"><small>최근 업데이트 · <span id="changelogDate"></span></small><b id="changelogLatest"></b></span>
@@ -137,6 +125,15 @@
         <!-- 받아적기가 실패했을 때만: 지금 녹음을 파일로 받아 둘 수 있다 -->
         <div id="currentRecordingBox" class="kept-audio-list"></div>
       </div>
+
+      <!-- 기다리는 동안 지시를 고치면 첫 초안부터 반영된다. 미션 줄처럼 테두리 있는 칸만 눌리고, 창이 열리는 단추라 ›를 쓴다 -->
+      <div class="list-card">
+        <div class="list-row is-static">
+          <span>AI에게 보내는 지시</span>
+          <button id="btnPromptEditProcess" class="row-btn" type="button" aria-haspopup="dialog" data-prompt-open><span data-prompt-value>기본 · 보기</span><i aria-hidden="true">›</i></button>
+        </div>
+      </div>
+      <p class="fine center prompt-wait-note">초안을 쓰기 전에 말투나 규칙을 바꿀 수 있어요. 초안을 쓰기 시작한 뒤에 고치면 결과 화면에서 다시 써야 반영돼요.</p>
 
       <!-- 멈췄을 때(받아적기·초안 실패) 어느 구간에서 얼마나 걸렸는지 -->
       <details id="processTimingCard" class="card fold-card timing-card hidden">
@@ -209,9 +206,18 @@
           </div>
           <p id="memoRefineNote" class="fine hidden">메모장의 ‘초안에 참고’가 켜져 있어, 다시 쓸 때 메모도 함께 봐요.</p>
           <button id="btnRegenerateDrafts" class="btn-primary btn-block" type="button">이 요청으로 다시 쓰기</button>
+          <!-- 지시를 고쳤고 키가 연결돼 있을 때만: 지시의 쓸모를 느끼는 자리에서 QR로 가져가는 길을 보여 준다 -->
+          <div id="carryNudge" class="carry-nudge hidden">
+            <span><b id="carryNudgeCount"></b>은 이 컴퓨터가 30분 뒤 잊어요. 키와 함께 QR 한 장에 담아 가면 다음에도 써요.</span>
+            <button id="btnCarryNudge" class="btn-primary btn-sm" type="button">QR로 가져가기</button>
+          </div>
         </section>
 
         <div class="list-card">
+          <div class="list-row is-static">
+            <span>AI에게 보내는 지시</span>
+            <button id="btnPromptEditRow" class="row-btn" type="button" aria-haspopup="dialog" data-prompt-open><span data-prompt-value>기본 · 보기</span><i aria-hidden="true">›</i></button>
+          </div>
           <button id="btnSwapRoles" class="list-row" type="button" title="이름표만 바꿉니다. 모델을 다시 부르지 않아요."><span>평가자·피평가자가 반대로 잡혔나요?</span><span class="row-value">바꾸기 ›</span></button>
         </div>
         <div id="roleInfo" class="fine role-info"><div id="roleLineA">-</div><div id="roleLineB">-</div></div>
@@ -253,8 +259,8 @@
     </main>
 
     <footer class="app-footer">
-      <details id="auditLogDetails" class="audit-details">
-        <summary>상세 로그 (<span id="auditLogCount">0</span>)</summary>
+      <details id="auditLogDetails" class="audit-details" open>
+        <summary><span>상세 로그 (<span id="auditLogCount">0</span>)</span></summary>
         <div id="auditLog" class="audit-log" aria-live="polite"></div>
       </details>
     </footer>
@@ -286,12 +292,42 @@
     </div>
   </aside>
 
+  <!-- 키가 없을 때 ‘녹음 시작’을 누르면: 무엇이 달라지는지 보고 고른다. 고르면 바로 다음으로 넘어간다 -->
+  <dialog id="wayDialog" class="sheet-dialog" aria-labelledby="wayTitle">
+    <form method="dialog" class="sheet-close">
+      <button class="icon-btn" type="submit" aria-label="닫기">✕</button>
+    </form>
+    <h2 id="wayTitle" class="sheet-title">어떻게 쓸까요?</h2>
+    <!-- 두 방식의 차이는 결과물(대본 모양)로 보여 준다. 예시 글은 지어낸 것 -->
+    <button id="wayKey" class="way-card" type="button">
+      <span>
+        <b>Gemini API 키 연결하고 초안까지 <span class="tag-rec">추천</span></b>
+        <span class="way-sample" aria-label="대본 예시"><span><em>화자1</em> 캐시는 언제 비우나요?</span><span><em>화자2</em> 값을 읽을 때 만료를 확인해요.</span></span>
+        <small><strong>누가 말했는지 나눠</strong> 받아적고, 초안 두 개와 대화 돌아보기까지 써요. 키를 연결한 뒤 녹음을 시작해요.</small>
+      </span>
+      <i aria-hidden="true">›</i>
+    </button>
+    <button id="wayNone" class="way-card" type="button">
+      <span>
+        <b>API 키 없이 대본만</b>
+        <span class="way-sample is-plain" aria-label="대본 예시"><span>캐시는 언제 비우나요 값을 읽을 때 만료를 확인해요</span></span>
+        <small><strong>말한 사람 구분 없이</strong> 한 덩어리로 받아적어요(Chrome 음성인식). 초안은 대본을 ChatGPT 등에 붙여넣어 받아요. 누르면 바로 녹음을 시작하고, 녹음하는 동안 음성이 Google 음성인식 서버로 가요.</small>
+      </span>
+      <i aria-hidden="true">›</i>
+    </button>
+    <p class="fine"><b>API 키는 나중에 연결해도 돼요.</b> 녹음이 남아 있는 동안에는 초안까지 다시 정리할 수 있어요.</p>
+    <details class="way-why">
+      <summary>Gemini API 키가 뭐예요?</summary>
+      <p>Google의 AI(Gemini)를 내 이름으로 부를 수 있게 해 주는 비밀번호 같은 글자예요. 이 앱은 서버가 없어서 각자의 키로 AI를 불러요. Google AI Studio에서 무료로 만들 수 있어요.</p>
+    </details>
+  </dialog>
+
   <!-- 키 연결: 필요할 때만 연다 -->
   <dialog id="settingsDialog" class="sheet-dialog" aria-labelledby="settingsTitle">
     <form method="dialog" class="sheet-close">
       <button class="icon-btn" type="submit" aria-label="닫기">✕</button>
     </form>
-    <h2 id="settingsTitle" class="sheet-title">Gemini 키를 연결해요</h2>
+    <h2 id="settingsTitle" class="sheet-title">Gemini API 키를 연결해요</h2>
     <p id="settingsReason" class="settings-reason hidden"></p>
 
     <div id="keyChoose">
@@ -377,14 +413,11 @@
     <p class="sheet-sub">초안을 쓸 때 AI가 받는 글 전체예요. 말투와 초안 규칙은 내 취향대로 고칠 수 있어요.</p>
     <p id="promptContext" class="fine pe-context"></p>
     <div id="promptList" class="pe-list"></div>
-    <!-- 고친 지시를 폰에 담아 가거나(QR로 가져가기) 담아 둔 것을 불러온다(src/carry-view.js) -->
+    <!-- 키를 연결한 사람은 고친 지시를 키와 함께 QR 한 장으로 폰에 담아 간다(src/carry-view.js). 불러오기는 키 연결 창의 카메라가 한다 -->
     <div class="pe-carry">
       <div class="pe-carry-top">
-        <span><b>다음에도 이 지시 쓰기</b><small>QR로 폰에 담아 두면 다음에 스캔 한 번으로 불러와요.</small></span>
-        <span class="pe-foot-actions">
-          <button id="btnCarryLoad" class="btn-ghost btn-sm" type="button">QR 불러오기</button>
-          <button id="btnCarry" class="btn-primary btn-sm" type="button" disabled>QR로 가져가기</button>
-        </span>
+        <span><b>다음에도 이 지시 쓰기</b><small id="carryHelp"></small></span>
+        <button id="btnCarry" class="btn-primary btn-sm" type="button" disabled>QR로 가져가기</button>
       </div>
       <div id="carryGauge" class="pe-gauge hidden" aria-hidden="true"><i></i></div>
       <p id="carryGaugeText" class="pe-gauge-text hidden" aria-live="polite"></p>
@@ -409,11 +442,11 @@
       <ol class="carry-steps">
         <li><b>폰 기본 카메라</b>로 QR을 비춰요.</li>
         <li>뜨는 <b>링크를 눌러요.</b></li>
-        <li>폰에 뜬 QR을 <b>스크린샷</b>해요.</li>
+        <li>폰에 뜬 QR을 <b>사진으로 저장</b>해요.</li>
       </ol>
     </div>
     <p id="carryWhat" class="help-text"></p>
-    <p class="fine">다음에 이 컴퓨터에서 ‘키 연결 → 카메라 켜기’로 그 스크린샷을 비추면 돼요. 링크가 열리지 않으면 이 화면의 QR을 폰으로 찍어 두어도 읽혀요.</p>
+    <p class="fine">이제 이 QR 하나가 키 QR을 대신해요. 다음에 ‘키 연결 → 카메라 켜기’로 그 사진을 비추면 키와 지시가 함께 들어와요. 링크가 열리지 않으면 이 화면의 QR을 폰으로 찍어 두어도 읽혀요.</p>
   </dialog>
 
   <!-- 업데이트 내역: 내용은 src/changelog.js -->

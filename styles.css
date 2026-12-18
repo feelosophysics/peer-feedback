@@ -143,13 +143,20 @@ code { font-size: 0.9em; padding: 1px 6px; border-radius: 6px; background: var(-
 .row-btn.is-on i { color: var(--primary); }
 
 /* 키 있음·없음 고르기 */
-.way { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
-.way legend { margin: 0 0 8px; padding: 0 4px; font-size: 15px; font-weight: 700; color: var(--text-muted); }
-.way-card { display: flex; gap: 14px; margin: 0 0 8px; padding: 16px 18px; border: 1.5px solid transparent; border-radius: 18px; background: var(--surface); cursor: pointer; }
-.way-card:hover { border-color: var(--border-strong); }
-.way-card:has(input:checked) { border-color: var(--primary); background: #f5faff; }
-.way-card input { flex: none; width: 20px; height: 20px; margin: 3px 0 0; accent-color: var(--primary); cursor: pointer; }
+.way-card {
+  display: flex; align-items: center; gap: 14px; width: 100%; margin: 0 0 8px; padding: 16px 18px;
+  border: 1.5px solid var(--border); border-radius: 18px; background: var(--surface-alt); font: inherit; color: var(--text); text-align: left; cursor: pointer;
+}
+.way-card:hover { border-color: var(--primary); background: #f5faff; }
+.way-card > span { flex: 1; }
+.way-card > i { font-style: normal; font-size: 22px; color: var(--text-subtle); }
 .way-card b { display: block; font-size: 16px; }
+/* 결과물이 어떻게 다른지 보여 주는 짧은 대본 예시 */
+.way-sample { display: block; margin: 8px 0 6px; padding: 8px 12px; border-radius: 10px; background: #fff; border: 1px solid var(--border); font-size: 13.5px; line-height: 1.6; color: var(--text-muted); }
+.way-sample > span { display: block; }
+.way-sample em { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 6px; background: var(--primary-soft); color: var(--primary-hover); font-style: normal; font-weight: 600; font-size: 12px; }
+.way-sample.is-plain { color: var(--text-sub); }
+.way-card small strong { color: var(--text); }
 .way-card small { display: block; margin-top: 2px; font-size: 14px; line-height: 1.5; color: var(--text-sub); }
 .way-why { padding: 4px 6px; font-size: 14px; color: var(--text-sub); }
 .way-why summary { font-weight: 600; cursor: pointer; }
@@ -161,6 +168,19 @@ button { font-family: inherit; }
   border: 0; border-radius: 14px; font-size: 16px; font-weight: 600; cursor: pointer; padding: 12px 18px;
   transition: background 0.15s;
 }
+/* 녹음 시작: 첫 화면에서 할 일은 이것 하나라, 녹음기처럼 빨간 동그라미로 보여 준다 */
+.rec-start { display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 28px auto 0; padding: 0; border: 0; background: none; font: inherit; color: var(--text); cursor: pointer; }
+.rec-circle {
+  display: flex; align-items: center; justify-content: center; width: 112px; height: 112px; border-radius: 50%;
+  background: var(--danger); color: #fff; box-shadow: 0 0 0 8px var(--danger-soft); transition: transform 0.12s, background 0.12s;
+}
+.rec-start:hover .rec-circle { background: var(--danger-hover); transform: scale(1.04); }
+.rec-start:active .rec-circle { transform: scale(0.97); }
+.rec-start:focus-visible { outline: none; }
+.rec-start:focus-visible .rec-circle { outline: 3px solid var(--primary); outline-offset: 10px; }
+.rec-label { font-size: 18px; font-weight: 700; }
+#btnChangelog { margin-top: 32px; }
+.prompt-wait-note { margin: -8px 8px 16px; }
 .btn-cta { display: block; width: 100%; height: 60px; border-radius: 16px; font-size: 18px; background: var(--primary); color: #fff; }
 .btn-primary { background: var(--primary); color: #fff; }
 .btn-cta:hover, .btn-primary:hover { background: var(--primary-hover); }
@@ -250,7 +270,12 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
 
 /* ── 바닥글: 상세 로그 ── */
 .app-footer { margin-top: 32px; }
-.audit-details summary { font-size: 13px; color: var(--text-subtle); cursor: pointer; }
+/* 접을 수 있다는 것이 보이게: 제목 줄 오른쪽에 지금 누르면 무엇이 되는지 적는다 */
+.audit-details summary { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-radius: 10px; font-size: 13px; color: var(--text-sub); cursor: pointer; list-style: none; }
+.audit-details summary::-webkit-details-marker { display: none; }
+.audit-details summary:hover { background: rgba(0, 0, 0, 0.04); }
+.audit-details summary::after { content: "펼치기 ▾"; font-weight: 600; }
+.audit-details[open] summary::after { content: "접기 ▴"; }
 .audit-log { margin-top: 8px; max-height: 240px; overflow: auto; padding: 12px; border-radius: 12px; background: var(--surface); font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 .log-entry.ok { color: var(--success); }
 .log-entry.warn { color: #c26b00; }
@@ -362,6 +387,7 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
 .pe-count { font-variant-numeric: tabular-nums; }
 .pe-warn { margin: 8px 0 0; padding: 9px 12px; border-radius: 10px; background: var(--warn-soft); color: #8a4b00; font-size: 13.5px; }
 .pe-carry { padding: 12px 0 10px; border-top: 1px solid var(--border); }
+.pe-carry-top button { flex: none; }
 .pe-carry-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 14px; }
 .pe-carry-top small { display: block; font-size: 13px; color: var(--text-subtle); }
 .pe-gauge { height: 6px; margin-top: 10px; border-radius: 3px; background: var(--border); overflow: hidden; }
@@ -369,6 +395,8 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
 .pe-gauge.is-over i { background: var(--danger); }
 .pe-gauge-text { margin: 4px 0 0; font-size: 13px; color: var(--text-sub); }
 .pe-gauge-text.is-over { color: var(--danger); font-weight: 600; }
+.carry-nudge { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; padding: 12px 14px; border-radius: 14px; background: var(--primary-soft); font-size: 14px; }
+.carry-nudge button { flex: none; }
 .carry-box { display: flex; align-items: center; gap: 20px; margin: 14px 0; }
 .carry-qr { flex: none; width: 220px; height: 220px; border-radius: 12px; overflow: hidden; background: #fff; }
 .carry-qr svg { display: block; width: 100%; height: 100%; }

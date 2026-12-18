@@ -1,6 +1,6 @@
 // 메모장: 대화하면서 직접 적어 두는 글. 화면을 옮기거나 새로고침하거나 새 녹음을 시작해도 남는다.
 // - 여러 사람이 쓰는 PC라 30분 동안 쓰지 않으면 지운다(녹음·정리 중에는 부르는 쪽이 touch로 미룬다).
-// - use: 초안을 쓸 때 메모를 대본과 함께 모델에 보낼지(기본 꺼짐). stamp: 녹음 중 새 줄에 녹음 시각을 붙일지(기본 켜짐).
+// - use: 초안을 쓸 때 메모를 대본과 함께 모델에 보낼지(기본 켜짐: 적어 둔 메모가 초안에 반영되는 것이 기대하는 동작이라서). stamp: 녹음 중 새 줄에 녹음 시각을 붙일지(기본 켜짐).
 // - 시계·저장소를 주입받아 DOM 없이 테스트할 수 있다.
 import { MEMO_STORAGE } from "./constants.js";
 import { QR_KEY_IDLE_MS } from "./qr-key.js";
@@ -8,7 +8,7 @@ import { QR_KEY_IDLE_MS } from "./qr-key.js";
 export const MEMO_IDLE_MS = QR_KEY_IDLE_MS;
 export const MEMO_MAX_CHARS = 4000;
 
-const EMPTY = { text: "", use: false, stamp: true, touchedAt: 0 };
+const EMPTY = { text: "", use: true, stamp: true, touchedAt: 0 };
 
 export function createMemo({ storage, now = () => Date.now(), idleMs = MEMO_IDLE_MS } = {}) {
   // 저장소를 못 쓰면 이번 탭에서만 기억한다.
@@ -17,7 +17,7 @@ export function createMemo({ storage, now = () => Date.now(), idleMs = MEMO_IDLE
     try {
       const rec = JSON.parse(storage.getItem(MEMO_STORAGE) || "null");
       if (!rec) return fallback ? { ...fallback } : { ...EMPTY };
-      return { text: String(rec.text || ""), use: rec.use === true, stamp: rec.stamp !== false, touchedAt: Number(rec.touchedAt) || 0 };
+      return { text: String(rec.text || ""), use: rec.use !== false, stamp: rec.stamp !== false, touchedAt: Number(rec.touchedAt) || 0 };
     } catch {
       return fallback ? { ...fallback } : { ...EMPTY };
     }

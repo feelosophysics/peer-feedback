@@ -233,21 +233,19 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, onCa
   }
 
   /**
-   * 가져가기 QR을 받는다. 키가 들어 있으면 연결하고, 고친 지시는 키가 거절돼도 불러온다(키 없이도 쓸 수 있으므로).
+   * 가져가기 QR을 받는다. 키를 연결하고, 고친 지시는 키가 거절돼도 불러온다(키 없이도 쓸 수 있으므로).
    * 기본 글이 그 뒤 바뀐 QR(stale)은 줄 번호가 어긋나 고친 지시를 불러오지 못한다.
    */
   async function receiveCarry(carry) {
     const when = carryDateLabel(carry.date);
     const notes = [];
     let warn = false;
-    if (carry.apiKey) {
-      const result = await connect({ baseUrl: GEMINI_DEFAULT_BASE_URL, apiKey: carry.apiKey });
-      if (result === false && checking) return; // 다른 키를 확인하는 중
-      if (result === "ok") notes.push("키를 연결했어요.");
-      else if (result === "unknown") notes.push("키가 맞는지는 확인하지 못했지만 일단 연결했어요.");
-      else notes.push(`키가 맞지 않아요.${when ? ` ${when}에 만든 QR이에요.` : ""} 그 뒤에 키를 새로 받았다면 QR도 새로 만들어 주세요.`);
-      warn = result !== "ok";
-    }
+    const result = await connect({ baseUrl: GEMINI_DEFAULT_BASE_URL, apiKey: carry.apiKey });
+    if (result === false && checking) return; // 다른 키를 확인하는 중
+    if (result === "ok") notes.push("키를 연결했어요.");
+    else if (result === "unknown") notes.push("키가 맞는지는 확인하지 못했지만 일단 연결했어요.");
+    else notes.push(`키가 맞지 않아요.${when ? ` ${when}에 만든 QR이에요.` : ""} 그 뒤에 키를 새로 받았다면 QR도 새로 만들어 주세요.`);
+    warn = result !== "ok";
     if (carry.stale) {
       notes.push("앱의 기본 지시가 바뀌어 고친 지시는 불러오지 못했어요. 다시 고친 뒤 QR을 새로 만들어 주세요.");
       warn = true;

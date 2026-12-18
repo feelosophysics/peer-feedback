@@ -43,6 +43,7 @@ import { createDataLease } from "./data-lease.js";
 import { createMemo, insertStamp } from "./memo.js";
 import { createPromptOverrides } from "./prompt-overrides.js";
 import { createCarryView, editedTitles } from "./carry-view.js";
+import { CARRY_MAX_CHARS } from "./qr-carry.js";
 import { createPromptEditor } from "./prompt-view.js";
 import { createTabAlert } from "./tab-alert.js";
 import { partialDraftTexts } from "./gemini-race.js";
@@ -71,7 +72,6 @@ const ACTIVITY_THROTTLE_MS = 10 * 1000;
 
 const state = {
   screen: "home",
-  way: "", // 키가 없을 때 처음 화면에서 고른 방식: "" 아직 | key 키 연결 | none 키 없이. 공용 PC라 저장하지 않는다.
   tab: "drafts", // 결과 화면 탭: drafts | reflection | transcript
   db: null,
   myRole: loadMyRolePref(), // 대화 돌아보기의 '나는 평가자/피평가자'
@@ -121,43 +121,31 @@ function setMissionLocked(locked) {
 
 // ── 화면 ──
 function goTo(screen) {
-  // 다른 화면에서 처음 화면으로 돌아오면 방식을 다시 고르게 한다(다음 사람이 쓸 수 있다).
-  if (screen === "home" && state.screen !== "home") {
-    state.way = "";
-    renderWay();
-  }
   state.screen = screen;
   showScreen(screen);
 }
 
-// ── 키 있음·없음 고르기(키가 없을 때만) ──
-/** 고른 방식에 맞춰 시작 버튼과 안내를 바꾼다. 고르기만으로는 녹음이 시작되지 않는다. */
+// ── 녹음 시작과 키 있음·없음 고르기 ──
+/** 키가 있는지에 맞춰 첫 화면의 안내를 바꾼다. */
 function renderWay() {
   const connected = hasKey();
-  if (connected) state.way = "";
-  el.wayChoice.classList.toggle("hidden", connected);
   el.heroSub.classList.toggle("hidden", !connected);
-  el.wayKey.checked = state.way === "key";
-  el.wayNone.checked = state.way === "none";
-  el.btnStartRec.disabled = !connected && !state.way;
-  el.btnStartRec.textContent = connected ? "녹음 시작" : { key: "키 연결하기", none: "키 없이 녹음 시작" }[state.way] || "위에서 먼저 골라 주세요";
   el.consentNote.textContent = connected
     ? "녹음 전에 상대에게 알리고 동의를 받아 주세요. 녹음은 약 14분마다 Google(Gemini)로 보내 받아적어요. 한 번 보낸 부분은 지워도 되돌릴 수 없어요."
-    : state.way === "none"
-      ? "녹음 전에 상대에게 알리고 동의를 받아 주세요. 녹음하는 동안 음성이 Google 음성인식 서버로 가서 받아적혀요(Chrome 기능)."
-      : "";
-  el.wayLaterNote.classList.toggle("hidden", state.way !== "none");
+    : "녹음 전에 상대에게 알리고 동의를 받아 주세요.";
 }
 
-function chooseWay(way) {
-  state.way = way;
-  renderWay();
-}
-
-/** 시작 버튼: 키 연결을 골랐으면 연결 창을 열고, 아니면 녹음을 시작한다. */
+/** 시작 버튼: 키가 있으면 바로 녹음하고, 없으면 쓰는 방식을 묻는다(공용 PC라 고른 방식은 기억하지 않는다). */
 function onStartButton() {
-  if (!hasKey() && state.way === "key") openSettings();
-  else if (hasKey() || state.way === "none") startRecording();
+  if (hasKey()) startRecording();
+  else el.wayDialog.showModal();
+}
+
+/** 방식 고르기 창: 키 연결은 연결 창을 열고(연결한 뒤 녹음 버튼을 다시 누른다), 키 없이는 바로 녹음을 시작한다. */
+function chooseWay(way) {
+  el.wayDialog.close();
+  if (way === "key") openSettings();
+  else startRecording();
 }
 
 // ── 키 연결 ──
@@ -174,6 +162,7 @@ function getConfig() {
 function syncConnectionUi() {
   renderConnectionChip(el, { connected: hasKey(), check: state.connectionCheck });
   renderWay();
+  renderPromptState();
 }
 
 function resetConnectionState() {
@@ -980,7 +969,7 @@ async function regenerateDrafts() {
   const t = state.transcript;
   if (!res?.drafts?.length || !t?.entries.length || state.busy) return;
   if (!hasKey()) {
-    openSettings("초안을 다시 쓰려면 Gemini 키가 필요해요.", () => regenerateDrafts());
+    openSettings("초안을 다시 쓰려면 Gemini API 키가 필요해요.", () => regenerateDrafts());
     return;
   }
   showError(el, "");
@@ -1083,11 +1072,12 @@ function fillMemo() {
   renderMemo();
 }
 
-function setMemoOpen(open) {
+function setMemoOpen(open, { focus = true } = {}) {
   el.memoPanel.classList.toggle("hidden", !open);
   el.memoScrim.classList.toggle("hidden", !open);
   document.body.classList.toggle("memo-open", open);
   el.btnMemo.setAttribute("aria-expanded", String(open));
+  if (!focus) return;
   if (open) el.memoArea.focus();
   else el.btnMemo.focus();
 }
@@ -1165,9 +1155,13 @@ function promptContext() {
 /** 첫 화면의 'N곳 고침' 표시와 기한 안내, 키 없는 결과 화면의 안내를 지금 상태로 맞춘다. */
 function renderPromptState() {
   const n = promptEdits.count();
-  el.promptEditValue.textContent = n ? `${n}곳 고침 · 보기` : "기본 · 보기";
-  el.btnPromptEdit.classList.toggle("is-on", n > 0);
+  for (const value of document.querySelectorAll("[data-prompt-value]")) value.textContent = n ? `${n}곳 고침 · 보기` : "기본 · 보기";
+  for (const btn of document.querySelectorAll(".row-btn[data-prompt-open]")) btn.classList.toggle("is-on", n > 0);
+  el.promptEditCount.textContent = `고친 지시 ${n}곳`;
   el.promptEditNote.classList.toggle("hidden", n === 0);
+  // 결과 화면의 안내: 가져가기 QR은 키와 함께 담으므로 키가 있을 때만 보인다.
+  el.carryNudge.classList.toggle("hidden", n === 0 || !hasKey());
+  el.carryNudgeCount.textContent = `고친 지시 ${n}곳`;
   el.promptSpeechNote.classList.toggle("hidden", n === 0);
 }
 
@@ -1177,16 +1171,7 @@ const promptEditor = createPromptEditor({
   overrides: promptEdits,
   getContext: promptContext,
   onChange: renderPromptState,
-  carry: {
-    measure: carryView.measure,
-    open: carryView.open,
-    // 폰에 담아 둔 QR 불러오기: 키 연결 창의 카메라를 그대로 쓴다.
-    load: () => {
-      el.promptDialog.close();
-      openSettings();
-      qrKey.startScan();
-    }
-  }
+  carry: { hasKey: () => hasKey(), measure: carryView.measure, open: carryView.open }
 });
 
 function clearPromptEdits(why = "") {
@@ -1197,7 +1182,13 @@ function clearPromptEdits(why = "") {
 }
 
 function bindPromptEditor() {
-  for (const btn of [el.btnPromptEdit, el.btnPromptEditResult, el.btnPromptEditSpeech]) btn.addEventListener("click", () => promptEditor.open());
+  for (const btn of [...document.querySelectorAll("[data-prompt-open]"), el.btnPromptEditResult, el.btnPromptEditSpeech]) btn.addEventListener("click", () => promptEditor.open());
+  // QR 한 장에 담기지 않는 양이면 지시 창을 열어 얼마나 넘는지 보여 준다.
+  el.btnCarryNudge.addEventListener("click", async () => {
+    const fits = (await carryView.measure().catch(() => Infinity)) <= CARRY_MAX_CHARS;
+    if (fits) carryView.open();
+    else promptEditor.open();
+  });
   // 다른 탭에서 고친 지시를 이 탭도 따라간다.
   window.addEventListener("storage", (e) => {
     if (e.key !== PROMPT_EDIT_STORAGE) return;
@@ -1389,8 +1380,6 @@ function bindEvents() {
   el.settingsDialog.addEventListener("close", () => {
     qrKey.stopScan();
     el.apiKeyInput.value = "";
-    // 연결하지 않고 닫았으면 고르기 전으로 돌아간다.
-    if (state.way === "key") state.way = "";
     syncConnectionUi();
     const after = state.afterSettings;
     state.afterSettings = null;
@@ -1400,8 +1389,11 @@ function bindEvents() {
 
   // 처음 화면
   el.btnStartRec.addEventListener("click", onStartButton);
-  el.wayKey.addEventListener("change", () => chooseWay("key"));
-  el.wayNone.addEventListener("change", () => chooseWay("none"));
+  el.wayKey.addEventListener("click", () => chooseWay("key"));
+  el.wayNone.addEventListener("click", () => chooseWay("none"));
+  el.wayDialog.addEventListener("click", (e) => {
+    if (e.target === el.wayDialog) el.wayDialog.close();
+  });
   setupChangelog(el);
 
   // 녹음 중: 끝내기는 확인을 받는다(끝내면 이어 녹음할 수 없고 바로 정리가 시작된다).
@@ -1432,7 +1424,7 @@ function bindEvents() {
   });
   el.btnCopyTiming.addEventListener("click", () => copyTiming(el.btnCopyTiming));
   el.btnCopyTimingProcess.addEventListener("click", () => copyTiming(el.btnCopyTimingProcess));
-  el.btnHintSettings.addEventListener("click", () => openSettings("녹음을 정리하려면 Gemini 키가 필요해요.", () => processJob()));
+  el.btnHintSettings.addEventListener("click", () => openSettings("녹음을 정리하려면 Gemini API 키가 필요해요.", () => processJob()));
   el.btnCopyWebLlmPrompt.addEventListener("click", () => copyWebLlmPrompt(el.btnCopyWebLlmPrompt));
 
   // 결과 (탭 전환은 그리기만 한다)
@@ -1510,6 +1502,8 @@ async function init() {
   // 탭을 닫아 둔 사이 기한이 지난 메모는 보여 주지 않는다.
   if (memo.isExpired()) memo.clear();
   fillMemo();
+  // 넓은 창(본문 옆에 놓이는 너비)에서는 메모장을 열어 둔 채 시작한다: 메모장이 있다는 것을 알 수 있게. 좁은 창에서는 본문을 가리므로 닫아 둔다.
+  if (window.matchMedia("(min-width: 1020px)").matches) setMemoOpen(true, { focus: false });
   // 고친 지시도 마찬가지로, 기한이 지났으면 기본으로 시작한다.
   if (promptEdits.isExpired()) promptEdits.clear();
   renderPromptState();

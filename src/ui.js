@@ -21,11 +21,11 @@ export function showScreen(screen) {
 export function renderConnectionChip(el, { connected, check = "" }) {
   // Gemini 키는 요청 수를 아끼려고 미리 확인하지 않는다. 첫 요청에서 키가 틀렸으면 경고로 바꾼다.
   if (connected && check === "fail") {
-    el.connectionChip.textContent = "키 확인 필요";
+    el.connectionChip.textContent = "Gemini API 키 확인 필요";
     el.connectionChip.className = "conn-chip warn";
     return;
   }
-  el.connectionChip.textContent = connected ? "키 연결됨" : "키 없음 · 연결하기";
+  el.connectionChip.textContent = connected ? "Gemini API 키 연결됨" : "Gemini API 키 없음 · 연결하기";
   el.connectionChip.className = connected ? "conn-chip ok" : "conn-chip";
 }
 

@@ -74,9 +74,10 @@ test("a key and edits survive both QR forms", async () => {
   assert.deepEqual(bytesFromHash(new URL(link).hash), bytes);
 });
 
-test("the QR holds no key when there is none, and default sections are left out", async () => {
-  const bytes = await packCarry({ edits: { tone: "반말", rules: DRAFT_RULES_BODY, example: "   " }, date: "261218" });
-  assert.deepEqual(await unpackCarry(bytes), { apiKey: "", date: "261218", edits: { tone: "반말" }, stale: false });
+test("default sections are left out, and a QR is never made without a key", async () => {
+  const bytes = await packCarry({ apiKey: FAKE_KEY, edits: { tone: "반말", rules: DRAFT_RULES_BODY, example: "   " }, date: "261218" });
+  assert.deepEqual(await unpackCarry(bytes), { apiKey: FAKE_KEY, date: "261218", edits: { tone: "반말" }, stale: false });
+  await assert.rejects(packCarry({ edits: { tone: "반말" } }), /키가 필요/);
 });
 
 test("other QR codes are not mistaken for a carry QR", async () => {
@@ -105,9 +106,9 @@ test("dates are short and readable", () => {
 test("the storage QR fits alphanumeric mode and the size limit matches the tested QR size", async () => {
   const text = carryQrText(await packCarry({ apiKey: FAKE_KEY, edits, date: "261218" }));
   assert.ok(text.length < CARRY_MAX_CHARS);
-  assert.ok(moduleCount(text, "Alphanumeric") <= 93);
-  // 상한까지 채워도 시험에서 읽힌 크기(한 변 93칸, 버전 19)에 들어간다
-  assert.equal(moduleCount(CARRY_TAG + "A".repeat(CARRY_MAX_CHARS - CARRY_TAG.length), "Alphanumeric"), 93);
+  assert.ok(moduleCount(text, "Alphanumeric") <= 85);
+  // 상한까지 채워도 한 변 85칸(버전 17)에 들어간다. 시험에서 읽힌 가장 큰 크기(93칸)보다 두 단계 작다.
+  assert.equal(moduleCount(CARRY_TAG + "A".repeat(CARRY_MAX_CHARS - CARRY_TAG.length), "Alphanumeric"), 85);
 });
 
 test("the default tone stays a single line so a small tone edit stays small", () => {

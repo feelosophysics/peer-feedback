@@ -17,7 +17,7 @@ const MIN = 60 * 1000;
 test("memo survives a reload and keeps the switches (use off, stamp on by default)", () => {
   const storage = memoryStorage();
   const memo = createMemo({ storage, now: () => 0 });
-  assert.deepEqual(memo.get(), { text: "", use: false, stamp: true, touchedAt: 0 });
+  assert.deepEqual(memo.get(), { text: "", use: true, stamp: true, touchedAt: 0 });
   memo.setText("변수 이름 설명이 좋았음");
   memo.setUse(true);
   memo.setStamp(false);
@@ -54,12 +54,15 @@ test("clearText keeps the switches, clear resets everything", () => {
   assert.equal(memo.expiresAt(), 0);
   memo.setText("b");
   memo.clear();
-  assert.deepEqual(memo.get(), { text: "", use: false, stamp: true, touchedAt: 0 });
+  assert.deepEqual(memo.get(), { text: "", use: true, stamp: true, touchedAt: 0 });
 });
 
 test("forDraft returns the memo only while the switch is on", () => {
   const memo = createMemo({ storage: memoryStorage(), now: () => 0 });
   memo.setText("  화면 공유 때 구조도가 깔끔했음  ");
+  // 스위치는 처음부터 켜져 있다
+  assert.equal(memo.forDraft(), "화면 공유 때 구조도가 깔끔했음");
+  memo.setUse(false);
   assert.equal(memo.forDraft(), "");
   memo.setUse(true);
   assert.equal(memo.forDraft(), "화면 공유 때 구조도가 깔끔했음");
