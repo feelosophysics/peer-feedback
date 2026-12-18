@@ -5,7 +5,7 @@ export const CHANGE_KINDS = { new: "새 기능", fast: "더 빠르게", better: 
 
 export const RELEASES = [
   {
-    at: "2026-12-18T12:00:00+09:00",
+    at: "2026-12-18T12:44:00+09:00",
     changes: [
       { kind: "better", title: "바다를 항해하는 색으로 바꿨어요", desc: "화면 전체를 바다 빛으로, 주 버튼을 돛 노랑으로 바꿨어요. 초안·대본처럼 읽고 고치는 칸은 배경이 비치지 않게 흰 바탕을 그대로 두었어요." },
       { kind: "better", title: "녹음 버튼에 마이크와 소리 물결을 넣었어요", desc: "빨간 녹음 버튼 안에 마이크와 소리 물결을 그렸어요." },
