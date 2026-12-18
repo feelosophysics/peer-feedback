@@ -11,7 +11,7 @@ import { GEMINI_API_ROOT, buildGeminiRequest } from "./provider-gemini.js";
 import { classifyLimitError } from "./model-limits.js";
 import { usageOfGenerate } from "./timing.js";
 
-export const HEDGE_MS = 15000; // 함께 보낸 모델 모두 이만큼 아무 응답이 없으면 다음 모델도 보낸다
+export const HEDGE_MS = 30000; // 함께 보낸 모델 모두 이만큼 아무 응답이 없으면 보험 모델도 보낸다(최후 수단이라 앞의 셋보다 늦게)
 export const FIRST_CHUNK_MAX_MS = 90000; // 이만큼 아무 응답이 없으면 그 모델은 실패로 본다
 export const STALL_MS = 60000; // 흘러오다 이만큼 멈추면 실패로 본다
 export const RETRY_ROUND_MS = 10000; // 모두 붐벼 실패했을 때 한 바퀴 더 돌기 전에 쉬는 시간

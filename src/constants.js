@@ -13,9 +13,18 @@ export const MEMO_STORAGE = "peer_feedback_memo_v1"; // 메모장: { text, use, 
 export const PROMPT_EDIT_STORAGE = "peer_feedback_prompt_edit_v1"; // 고친 지시: { edits: { tone, rules, example }, touchedAt }
 export const MISSION_PREF_STORAGE = "peer_feedback_mission";
 export const MODEL_SKIP_STORAGE = "peer_feedback_model_skip_v1"; // 하루 한도에 걸렸거나 없는 모델을 건너뛰는 기억
+// 모두 지운 뒤 페이지를 새로 열 때 한 번 보여 줄 알림(sessionStorage): { message, level }
+export const FLASH_STORAGE = "peer_feedback_flash_v1";
 
 export const CHUNK_TIMESLICE_MS = 5000; // 5초마다 녹음 조각을 저장
 export const AUDIO_BITRATE_BPS = 24000; // 24kbps 말소리 녹음 (1시간 약 11MB)
+// 녹음 상한: 여러 사람이 쓰는 PC에서 끄는 걸 잊은 녹음이 계속 돌지 않게, 이만큼 녹음하면 저절로 끝내고 정리한다.
+// 키·대화 데이터를 두는 최대 시간(5시간)과 맞췄다. 끝나기 RECORDING_CAP_WARN_SEC 전부터 녹음 화면에 미리 알린다.
+export const MAX_RECORDING_SEC = 5 * 60 * 60;
+export const RECORDING_CAP_WARN_SEC = 10 * 60;
+// 일시정지 상한: 일시정지 중에는 녹음 시간이 흐르지 않아 위 상한에도, 키·데이터 기한에도 걸리지 않는다.
+// 멈춰 둔 채 자리를 뜬 녹음이 다음 사람에게 넘어가지 않게, 이만큼 이어지면 저절로 끝내고 정리한다. 쉬었다 이어 녹음하는 긴 평가를 끊지 않게 넉넉히 2시간으로 둔다.
+export const MAX_PAUSE_MS = 2 * 60 * 60 * 1000;
 
 // 긴 녹음은 이 길이마다 독립된 파일(조각)로 나눠 받아적는다. 받아적기 전용 모델은 화자 분리를 켜면 요청당 15분까지라,
 // 녹음 조각(길이+겹침 = 14분)이 15분 안에 들고 녹음기 시각 오차에도 여유가 남게 정했다.
@@ -34,7 +43,7 @@ export const GEMINI_DEFAULT_BASE_URL = `https://${GEMINI_HOST}`;
 // 받아적기 순서는 전용 모델(TRANSCRIBE_MODEL)이 실패했을 때 쓰는 대체 순서다. 초안·분석의 1순위(Hydrogen)는 하루 한도를 아끼려고 맨 뒤에 둔다.
 export const GEMINI_TRANSCRIBE_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-4-hydrogen"];
 // 초안·분석: 앞의 GEMINI_ANALYSIS_TOGETHER개를 한꺼번에 보내 먼저 흘러온 모델을 쓰고(속도 우선, 2026-12-18 사용자 결정),
-// 마지막 모델은 그 셋이 15초 동안 조용하거나 모두 실패했을 때 출발하는 보험이다.
+// 마지막 모델은 그 셋이 30초 동안 조용하거나 모두 실패했을 때 출발하는 최후의 보험이다(앞의 셋보다 이전 세대라 늦게 둔다).
 export const GEMINI_ANALYSIS_MODELS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview"];
 export const GEMINI_ANALYSIS_TOGETHER = 3;
 // 모델마다 정해 두는 생각(thinking) 수준. 적지 않은 모델은 모델 기본값을 쓴다(Hydrogen은 high, 3.8·3.6은 medium).

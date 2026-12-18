@@ -9,8 +9,8 @@ import { createSpeechController } from "./speech.js";
 import { drawIdleWaveform, startWaveform } from "./ui.js";
 import { formatMMSS, generateId } from "./utils.js";
 
-// 조각 경계가 예정보다 이만큼 늦으면 경고로 남긴다(1초 타이머라 1–2초는 늘 생긴다).
-const BOUNDARY_LATE_WARN_SEC = 5;
+// 조각 경계가 예정보다 이만큼 늦으면 경고로 남긴다(1초 타이머라 1–2초는 늘 생기고, 탭이 가려져 타이머가 늦으면 저장 단위 간격인 5초쯤까지 생긴다).
+const BOUNDARY_LATE_WARN_SEC = 8;
 
 /**
  * 조각 경계(시작·닫힘)가 예정보다 얼마나 늦었는지 로그 한 줄로 만든다.
@@ -38,7 +38,7 @@ export function createRecorder({
   segmentSec = SEGMENT_SECONDS,
   overlapSec = SEGMENT_OVERLAP_SECONDS
 }) {
-  let status = "idle"; // idle | recording | paused
+  let status = "idle"; // idle | starting(마이크 여는 중) | recording | paused
   let stream = null;
   let session = null; // { recId, startedAt, mime, seq, saveChain, segments: [{ index, startSec, recorder, parts }] }
   let elapsedSec = 0;
@@ -103,6 +103,9 @@ export function createRecorder({
       s.saveChain = s.saveChain
         .then(() => store.saveChunk(chunk))
         .catch((e) => onLog?.(`녹음 저장 경고: ${e.message}`, "warn"));
+      // 조각 교체는 여기서도 확인한다. 탭이 5분 넘게 가려지면 Chrome이 1초 타이머를 분당 한 번으로 늦춰
+      // 겹침 30초가 사라질 수 있는데, 저장 단위는 타이머가 아니라 녹음기가 내보내는 것이라 그 제한을 받지 않는다.
+      advance();
     };
     recorder.start(CHUNK_TIMESLICE_MS);
     if (status === "paused") recorder.pause();
@@ -122,7 +125,14 @@ export function createRecorder({
     });
   }
 
-  // 매초: 다음 조각을 겹침만큼 일찍 시작하고, 제 길이를 채운 조각은 닫는다.
+  /** 경과 시간을 시계로 다시 재고 조각을 교체할 때인지 본다. 1초 타이머와 저장 단위(약 5초마다) 양쪽에서 부른다. */
+  function advance() {
+    if (status !== "recording") return;
+    elapsedSec = measureElapsed();
+    rotateSegments();
+  }
+
+  // 다음 조각을 겹침만큼 일찍 시작하고, 제 길이를 채운 조각은 닫는다.
   function rotateSegments() {
     const s = session;
     if (!s || s.segments.length === 0) return;
@@ -160,9 +170,23 @@ export function createRecorder({
   /** 마이크를 열고 녹음을 시작한다. startSeconds: 이어 녹음할 때 경과 시간을 이어 센다. */
   async function start({ startSeconds = 0 } = {}) {
     if (status !== "idle") return;
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-    });
+    // 마이크가 열리기를 기다리는 동안 또 불리면 녹음기가 둘 생기고 먼저 것은 끌 수 없게 된다. 기다리는 동안은 "starting"으로 막는다.
+    status = "starting";
+    let opened;
+    try {
+      opened = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      });
+    } catch (err) {
+      if (status === "starting") status = "idle";
+      throw err;
+    }
+    // 기다리는 사이 stop()으로 취소됐으면 방금 연 마이크를 바로 닫는다.
+    if (status !== "starting") {
+      opened.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    stream = opened;
     elapsedSec = startSeconds;
     baseSec = startSeconds;
     runStartedAt = performance.now();
@@ -184,8 +208,7 @@ export function createRecorder({
     clearInterval(timer);
     timer = setInterval(() => {
       if (status !== "recording") return;
-      elapsedSec = measureElapsed();
-      rotateSegments();
+      advance();
       onTick?.(elapsedSec);
     }, 1000);
   }

@@ -1,4 +1,11 @@
-import { GEMINI_HOST } from "./constants.js";
+import { GEMINI_HOST, MAX_PAUSE_MS, MAX_RECORDING_SEC, RECORDING_CAP_WARN_SEC } from "./constants.js";
+
+/** 녹음한 시간(초)이 상한에 얼마나 가까운가: ok | warn(끝나기 직전) | stop(상한에 닿음) */
+export function recordingCapPhase(sec, { maxSec = MAX_RECORDING_SEC, warnSec = RECORDING_CAP_WARN_SEC } = {}) {
+  if (sec >= maxSec) return "stop";
+  if (sec >= maxSec - warnSec) return "warn";
+  return "ok";
+}
 
 export function generateId(prefix = "id") {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -146,6 +153,31 @@ export function normalizeDrafts(rawDrafts, speakers = []) {
     { from: a, to: b, text: find(a, b) || list[0]?.text || "" },
     { from: b, to: a, text: find(b, a) || (list[1] && list[1].text !== list[0]?.text ? list[1].text : "") }
   ];
+}
+
+/**
+ * 다시 쓰기 응답을 지금 초안에 반영한다. 방향(from → to)이 맞는 새 글이 있는 초안만 바꾸고, 빠졌거나 빈 글이면 지금 글을 그대로 둔다
+ * (모델이 초안을 하나만 돌려주거나 빠뜨려도 다른 초안을 덮어쓰거나 비우지 않게).
+ * 응답에 방향 표시가 하나도 없고 개수가 같을 때만 순서대로 맞춘다.
+ * current: [{ from, to, text }] · 돌려줌: { drafts: 같은 순서의 새 초안, received: 새 글을 받은 초안 수 }
+ */
+export function mergeRefinedDrafts(rawDrafts, current = []) {
+  const label = (v) => String(v || "").replace(/^(?:speaker|화자)\s*(\d+)$/i, "화자$1").trim();
+  const list = (Array.isArray(rawDrafts) ? rawDrafts : []).map((d) => ({ from: label(d?.from), to: label(d?.to), text: sanitizeDraftText(d?.text) }));
+  const labeled = list.some((d) => d.from || d.to);
+  let received = 0;
+  const drafts = current.map((cur, i) => {
+    const hit = labeled ? list.find((d) => d.from === cur.from && d.to === cur.to) : list.length === current.length ? list[i] : null;
+    if (!hit?.text) return { ...cur };
+    received += 1;
+    return { ...cur, text: hit.text };
+  });
+  return { drafts, received };
+}
+
+/** 일시정지가 상한(maxMs)만큼 이어졌는가. pausedAt: 일시정지한 시각(ms), 일시정지 중이 아니면 null */
+export function pauseOverLimit(pausedAt, now = Date.now(), maxMs = MAX_PAUSE_MS) {
+  return Number.isFinite(pausedAt) && now - pausedAt >= maxMs;
 }
 
 /**

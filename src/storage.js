@@ -4,8 +4,7 @@ import {
   LEGACY_LOCAL_KEYS,
   LEGACY_STORES,
   SESSION_BACKUP_STORAGE,
-  STORE_KEPT_AUDIO,
-  MISSION_PREF_STORAGE
+  STORE_KEPT_AUDIO
 } from "./constants.js";
 
 export function idbRequest(req) {
@@ -177,22 +176,3 @@ export function clearSessionBackup() {
     // ignore storage errors
   }
 }
-
-/** 마지막으로 고른 미션 ID. 다음 대화도 같은 미션일 때가 많아 기억해 둔다. */
-export function loadMissionPref() {
-  try {
-    return localStorage.getItem(MISSION_PREF_STORAGE) || "";
-  } catch {
-    return "";
-  }
-}
-
-export function saveMissionPref(missionId) {
-  try {
-    if (missionId) localStorage.setItem(MISSION_PREF_STORAGE, missionId);
-    else localStorage.removeItem(MISSION_PREF_STORAGE);
-  } catch {
-    // 저장소를 못 쓰면 이번 탭에서만 적용
-  }
-}
-

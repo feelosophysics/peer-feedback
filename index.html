@@ -10,7 +10,7 @@
 <body>
   <div class="container">
     <header class="topbar">
-      <button id="btnHome" class="topbar-title" type="button" title="처음 화면으로">동료평가 피드백</button>
+      <button id="btnHome" class="topbar-title" type="button" title="처음 화면으로"><svg class="home-icon" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M3.5 10.6 12 3.8l8.5 6.8V19a1.2 1.2 0 0 1-1.2 1.2h-4.6v-5.6H9.3v5.6H4.7A1.2 1.2 0 0 1 3.5 19z" fill="currentColor"/></svg><span>동료평가 피드백</span></button>
       <div class="topbar-right">
         <button id="btnFeedback" class="memo-btn" type="button" aria-haspopup="dialog">의견 보내기</button>
         <button id="btnMemo" class="memo-btn" type="button" aria-expanded="false" aria-controls="memoPanel" title="메모장 여닫기">메모</button>
@@ -38,8 +38,8 @@
         </div>
       </section>
 
-      <h1 class="hero-title">대화를 녹음하면<br />피드백 초안을 만들어 드려요</h1>
-      <p id="heroSub" class="hero-sub">끝나면 초안 두 개와 대화 돌아보기까지 자동으로 나와요.</p>
+      <h1 class="hero-title">대화를 녹음하면<br />서로에게 남길 피드백 초안을 써 드려요</h1>
+      <p id="heroSub" class="hero-sub">끝나면 두 사람 몫의 초안과 대화 돌아보기까지 자동으로 나와요.</p>
 
       <div class="list-card">
         <!-- 고르면 받아적기·초안이 그 미션의 범용 용어와 주제 범위를 참고한다 -->
@@ -47,7 +47,7 @@
         <label class="list-row is-static" for="missionSelect">
           <span>미션</span>
           <select id="missionSelect" class="row-select" title="미션을 고르면 그 미션에 자주 나오는 용어를 더 정확히 받아적고, 미션 이야기와 그 밖의 탐구를 가려요">
-            <option value="">선택 안 함</option>
+            <option value="">골라 주세요</option>
           </select>
         </label>
       </div>
@@ -82,6 +82,7 @@
       <div class="card rec-card">
         <span id="recStatusBadge" class="status-badge recording"><span class="dot"></span>녹음 중</span>
         <div id="timerDisplay" class="timer-display">00:00:00</div>
+        <p id="recCapNote" class="fine center rec-cap-note">최대 5시간까지 녹음돼요. 5시간이 되면 저절로 끝내고 정리해요.</p>
         <canvas id="waveformCanvas" width="900" height="72" aria-label="실시간 마이크 입력 파형"></canvas>
         <div class="btn-pair">
           <button id="btnPauseRec" class="btn-secondary btn-lg" type="button">일시정지</button>
@@ -257,8 +258,6 @@
         <p id="leaseNote" class="fine"></p>
         <button id="btnPurgeResult" class="btn-danger btn-block" type="button">모두 지우기</button>
       </section>
-
-      <button id="btnNewSession" class="btn-surface btn-block" type="button">새 대화 녹음하기</button>
     </main>
 
     <footer class="app-footer">
@@ -323,6 +322,20 @@
       <summary>Gemini API 키가 뭐예요?</summary>
       <p>Google의 AI(Gemini)를 내 이름으로 부를 수 있게 해 주는 비밀번호 같은 글자예요. 이 앱은 서버가 없어서 각자의 키로 AI를 불러요. Google AI Studio에서 무료로 만들 수 있어요.</p>
     </details>
+  </dialog>
+
+  <!-- 미션을 고르지 않고 ‘녹음 시작’을 눌렀을 때: 미션 없이 하려면 일부러 한 번 더 누르게 한다 -->
+  <dialog id="missionDialog" class="sheet-dialog" aria-labelledby="missionTitle">
+    <form method="dialog" class="sheet-close">
+      <button class="icon-btn" type="submit" aria-label="닫기">✕</button>
+    </form>
+    <h2 id="missionTitle" class="sheet-title">어떤 미션 대화인가요?</h2>
+    <p class="sheet-sub">미션을 고르면 그 미션에 자주 나오는 용어를 더 정확히 받아적고, 미션 이야기와 그 밖의 탐구를 나눠 돌아봐요.</p>
+    <select id="missionSheetSelect" class="row-select sheet-select" aria-label="미션">
+      <option value="">골라 주세요</option>
+    </select>
+    <button id="btnMissionGo" class="btn-primary btn-lg btn-block" type="button" disabled>이 미션으로 계속</button>
+    <p class="fine center"><button id="btnMissionSkip" class="btn-link" type="button">미션 없이 계속</button></p>
   </dialog>
 
   <!-- 키 연결: 필요할 때만 연다 -->

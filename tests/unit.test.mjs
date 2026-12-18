@@ -553,3 +553,47 @@ test("QR key session module never touches localStorage", () => {
     else delete globalThis.localStorage;
   }
 });
+
+import { recordingCapPhase } from "../src/utils.js";
+import { MAX_RECORDING_SEC, RECORDING_CAP_WARN_SEC } from "../src/constants.js";
+
+test("recording cap warns 10 minutes before 5 hours and stops at 5 hours", () => {
+  assert.equal(MAX_RECORDING_SEC, 5 * 3600);
+  assert.equal(recordingCapPhase(0), "ok");
+  assert.equal(recordingCapPhase(MAX_RECORDING_SEC - RECORDING_CAP_WARN_SEC - 1), "ok");
+  assert.equal(recordingCapPhase(MAX_RECORDING_SEC - RECORDING_CAP_WARN_SEC), "warn");
+  assert.equal(recordingCapPhase(MAX_RECORDING_SEC - 1), "warn");
+  assert.equal(recordingCapPhase(MAX_RECORDING_SEC), "stop");
+  assert.equal(recordingCapPhase(70, { maxSec: 60, warnSec: 10 }), "stop");
+});
+
+import { mergeRefinedDrafts, pauseOverLimit } from "../src/utils.js";
+import { MAX_PAUSE_MS } from "../src/constants.js";
+
+test("a rewrite that returns only one draft keeps the other draft as it was", () => {
+  const current = [
+    { from: "화자1", to: "화자2", text: "첫 초안" },
+    { from: "화자2", to: "화자1", text: "둘째 초안" }
+  ];
+  const onlySecond = mergeRefinedDrafts([{ from: "화자 2", to: "화자 1", text: "고친 둘째" }], current);
+  assert.deepEqual(onlySecond.drafts.map((d) => d.text), ["첫 초안", "고친 둘째"]);
+  assert.equal(onlySecond.received, 1);
+
+  // 초안이 없거나 빈 글이면 아무것도 바꾸지 않는다(부르는 쪽이 오류로 알린다).
+  assert.deepEqual(mergeRefinedDrafts(undefined, current), { drafts: current, received: 0 });
+  const blank = mergeRefinedDrafts([{ from: "화자1", to: "화자2", text: "  " }, { from: "화자2", to: "화자1", text: "" }], current);
+  assert.deepEqual(blank.drafts.map((d) => d.text), ["첫 초안", "둘째 초안"]);
+  assert.equal(blank.received, 0);
+
+  // 방향 표시가 없으면 개수가 같을 때만 순서대로 맞춘다.
+  const positional = mergeRefinedDrafts([{ text: "새 첫째" }, { text: "새 둘째" }], current);
+  assert.deepEqual(positional.drafts.map((d) => d.text), ["새 첫째", "새 둘째"]);
+  assert.equal(mergeRefinedDrafts([{ text: "하나뿐" }], current).received, 0);
+});
+
+test("a pause ends the recording once it has lasted 2 hours", () => {
+  assert.equal(MAX_PAUSE_MS, 2 * 60 * 60 * 1000);
+  assert.equal(pauseOverLimit(null, 5_000_000), false);
+  assert.equal(pauseOverLimit(1000, 1000 + MAX_PAUSE_MS - 1), false);
+  assert.equal(pauseOverLimit(1000, 1000 + MAX_PAUSE_MS), true);
+});

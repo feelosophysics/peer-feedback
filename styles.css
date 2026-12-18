@@ -131,6 +131,8 @@ code { font-size: 0.9em; padding: 1px 6px; border-radius: 6px; background: var(-
 .row-select:hover { border-color: var(--border-strong); }
 .row-select:focus { outline: none; border-color: var(--primary); }
 .row-select:disabled { cursor: not-allowed; opacity: 0.6; }
+/* 미션 시트의 고르는 칸: 시트 너비를 다 쓴다 */
+.row-select.sheet-select { display: block; width: 100%; max-width: none; padding-top: 14px; padding-bottom: 14px; font-size: 16px; }
 /* 창을 여는 단추가 든 줄: 고르는 칸과 같은 테두리, 화살표는 ›(다른 화면이 열림) */
 .row-btn {
   display: inline-flex; align-items: center; gap: 8px; padding: 9px 12px 9px 14px;
@@ -654,6 +656,10 @@ body::before {
 
 /* 바다 위에 바로 놓인 글 */
 .topbar-title, .hero-title, .page-title, .rec-label { color: var(--on-sea); }
+/* 제목이 처음 화면으로 가는 버튼임을 알게: 집 아이콘과 옅은 알약 바탕, 올리면 더 짙게 */
+.topbar-title { display: inline-flex; align-items: center; gap: 6px; margin-left: -4px; padding: 6px 14px 6px 10px; border-radius: 999px; background: rgba(255, 255, 255, 0.12); transition: background 0.15s; }
+.topbar-title:hover { background: rgba(255, 255, 255, 0.24); }
+.home-icon { flex: none; }
 .hero-sub, .screen > .fine, [role="tabpanel"] > .fine, .consent-note, .rv-foot, .audit-details summary { color: var(--on-sea-sub); }
 .screen > .fine .btn-link, [role="tabpanel"] > .fine .btn-link { color: var(--on-sea); }
 .audit-details summary:hover { background: rgba(255, 255, 255, 0.12); }
@@ -688,3 +694,30 @@ body::before {
 .rec-circle { box-shadow: 0 0 0 8px rgba(255, 255, 255, 0.18), 0 12px 28px rgba(11, 42, 85, 0.35); }
 .rec-start:focus-visible .rec-circle { outline-color: var(--sun); }
 .rec-wave { opacity: 0.45; }
+
+/* 녹음 상한 안내: 평소엔 옅게, 끝나기 직전엔 빨갛게 */
+.rec-cap-note { margin: -10px 0 14px; }
+.rec-cap-note.is-warn { color: var(--danger); font-weight: 600; }
+
+/* ── 마우스를 올리면 반응: 눌리는 것은 바탕이 한 단계 진해지고, 고르는 칸·글 쓰는 칸은 테두리만 진해진다 ──
+   (글 칸 바탕이 바뀌면 버튼처럼 보여서) 눌리지 않는 상태(disabled)는 반응하지 않는다.
+   바탕을 넓혀도 자리가 밀리지 않게, 여백 없는 글자 단추는 같은 색 그림자로 바탕을 둘러 넓힌다. */
+.conn-chip, .memo-btn, .icon-btn, .tab, .btn-danger-soft, .option-card, .btn-link, .qr-key-url { transition: background 0.15s, box-shadow 0.15s, border-color 0.15s; }
+.conn-chip:hover, .memo-btn:hover { background: rgba(232, 236, 241, 0.97); }
+.conn-chip.warn:hover { background: #ffdede; }
+.memo-btn[aria-expanded="true"]:hover { background: #163f8e; }
+.icon-btn:hover { background: #e5e8eb; }
+.btn-danger-soft:hover { background: #ffdede; }
+.tab:not(.is-active):hover { background: rgba(255, 255, 255, 0.16); }
+.option-card:hover { background: #f5faff; }
+.switch:hover input:not(:checked):not(:disabled) + i { background: #b0b8c1; }
+.switch:hover input:checked:not(:disabled) + i { background: var(--primary-hover); }
+.btn-link:hover:not(:disabled), .qr-key-url:hover, .faq-body a:hover { border-radius: 4px; background: rgba(49, 130, 246, 0.1); box-shadow: 0 0 0 3px rgba(49, 130, 246, 0.1); }
+.screen > .fine .btn-link:hover:not(:disabled), [role="tabpanel"] > .fine .btn-link:hover:not(:disabled) { background: rgba(255, 255, 255, 0.18); box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.18); }
+.fold-card > summary:hover, .way-why summary:hover, .faq summary:hover, .timing-card > summary:hover, .ev summary:hover, .draft-crit summary:hover, .cl-older > summary:hover {
+  border-radius: 6px; background: rgba(0, 0, 0, 0.04); box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.04);
+}
+.pe-sec > summary:hover { border-radius: 14px; background: var(--surface-alt); }
+.memo-area:hover:not(:focus), .draft-textarea:hover:not(:focus), .refine-input:hover:not(:focus), .pe-area:hover:not(:focus), input[type="password"]:hover:not(:focus) { border-color: var(--border-strong); }
+/* 잠기는 일이 있는 버튼(지시 기본으로 되돌리기)은 잠겼을 때 반응하지 않는다. 주 버튼은 위에서 이미 막았다 */
+.btn-ghost:disabled:hover { background: transparent; }
