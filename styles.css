@@ -469,16 +469,15 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
 /* ── 대화 돌아보기: 두 사람 나란히 ──
    두 사람 색은 적록색약에도 갈리는 파랑·주황이고, 모양(● ▲)·이름·좌우 위치로도 나눈다.
    대화 흐름은 사람 색과 겹치지 않게 회색 명도 + 무늬(단색·빗금·점)로 구간을 나눈다. */
-:root { --pa: #3182f6; --pa-soft: #e8f3ff; --pb: #e07f00; --pb-text: #9a5300; --pb-soft: #fff3e0; }
 .who-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
 .who { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 14px; background: var(--surface); font-size: 15px; font-weight: 700; }
 .who small { font-size: 13px; font-weight: 500; color: var(--text-sub); }
 .mk { flex: none; display: inline-block; width: 12px; height: 12px; }
 .mk-a { border-radius: 50%; background: var(--pa); }
-.mk-b { width: 0; height: 0; border-left: 7px solid transparent; border-right: 7px solid transparent; border-bottom: 12px solid var(--pb); }
+.mk-b { width: 0; height: 0; border-left: 7px solid transparent; border-right: 7px solid transparent; border-bottom: 12px solid var(--pb-mark); }
 .mk-t { flex: none; font-size: 13px; line-height: 1; }
 .mk-t-a { color: var(--pa); }
-.mk-t-b { color: var(--pb); }
+.mk-t-b { color: var(--pb-mark); }
 
 .rv-card { background: var(--surface); border-radius: var(--radius); padding: 20px 22px; margin-bottom: 12px; }
 .rv-title { margin: 0 0 2px; font-size: 17px; font-weight: 700; }
@@ -611,3 +610,73 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
 .cl-desc { margin: 2px 0 0; font-size: 14px; line-height: 1.55; color: var(--text-sub); }
 .cl-older > summary { font-size: 14px; font-weight: 600; color: var(--text-sub); cursor: pointer; }
 .cl-older[open] > summary { margin-bottom: 20px; }
+
+/* ── 바다 테마 ──
+   화면 전체는 위에서 아래로 깊어지는 바다, 그 위에 반투명 흰 카드를 띄운다.
+   글을 읽고 고치는 칸(초안·다시 쓰기·대본·메모·창)은 불투명하게 두어 배경이 비치지 않게 한다.
+   색: 바다 파랑(주 색, 링크·선택) + 돛 노랑(주 버튼·두 번째 사람). 노랑은 흰 바탕 글자색으로 쓰지 않는다(대비 2:1). */
+:root {
+  --primary: #1d63e9;
+  --primary-hover: #1550c4;
+  --primary-soft: #e7f0fe;
+  --sun: #f5a623;
+  --sun-hover: #e6951a;
+  --sun-ink: #3a2600;
+  --sun-text: #8a5300;
+  --sea-top: #2b68d4;
+  --sea-deep: #0b2a55;
+  --on-sea: #ffffff;
+  --on-sea-sub: rgba(255, 255, 255, 0.86);
+  --glass: rgba(255, 255, 255, 0.88);
+  --pa: #1d63e9;
+  --pa-soft: #e7f0fe;
+  --pb: #f5a623;
+  --pb-text: #8a5300;
+  --pb-mark: #c47d00; /* 흰 바탕 위 ▲ 표시(도형 대비 3:1 이상) */
+  --pb-soft: #fff4dc;
+}
+body { background: var(--sea-deep); }
+body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(90% 38% at 50% 0%, rgba(255, 255, 255, 0.1), transparent 70%),
+    repeating-linear-gradient(180deg, transparent 0 26px, rgba(255, 255, 255, 0.035) 26px 27px),
+    linear-gradient(180deg, var(--sea-top) 0%, #1f56bf 42%, #163f8e 74%, var(--sea-deep) 100%);
+}
+
+/* 바다 위에 바로 놓인 글 */
+.topbar-title, .hero-title, .page-title, .rec-label { color: var(--on-sea); }
+.hero-sub, .screen > .fine, [role="tabpanel"] > .fine, .consent-note, .rv-foot, .audit-details summary { color: var(--on-sea-sub); }
+.screen > .fine .btn-link, [role="tabpanel"] > .fine .btn-link { color: var(--on-sea); }
+.audit-details summary:hover { background: rgba(255, 255, 255, 0.12); }
+.hero-title, .page-title { text-shadow: 0 1px 12px rgba(11, 42, 85, 0.35); }
+
+/* 반투명 카드 */
+.card, .list-card, .notice, .rv-card, .role-strip, .who, .conn-chip, .memo-btn {
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+.notice-warn { background: rgba(255, 246, 230, 0.94); }
+.list-row:hover { background: rgba(255, 255, 255, 0.6); }
+.memo-btn[aria-expanded="true"] { background: var(--sea-deep); color: #fff; }
+
+/* 글을 읽고 고치는 곳은 불투명 */
+.draft-card, .refine-card, #panelTranscript .card, #processTranscriptCard, .live-box, .speech-only, .audit-log, .memo-panel, .sheet-dialog { background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+/* 주 버튼은 돛 노랑 */
+.btn-cta, .btn-primary { background: var(--sun); color: var(--sun-ink); }
+.btn-cta:hover, .btn-primary:hover { background: var(--sun-hover); }
+.btn-cta:disabled, .btn-primary:disabled { background: #e5e8eb; color: var(--text-subtle); }
+.btn-surface { background: var(--glass); }
+
+/* 탭은 바다 위 반투명 틀 */
+.tabs { background: rgba(255, 255, 255, 0.2); }
+.tab { color: var(--on-sea-sub); }
+.tab:hover { color: var(--on-sea); }
+.tab.is-active { color: var(--text); }
+
+/* 녹음 버튼: 빨강은 그대로, 바다 위에서 테두리 빛을 옅게 */
+.rec-circle { box-shadow: 0 0 0 8px rgba(255, 255, 255, 0.18), 0 12px 28px rgba(11, 42, 85, 0.35); }
+.rec-start:focus-visible .rec-circle { outline-color: var(--sun); }
+.rec-wave { opacity: 0.45; }
