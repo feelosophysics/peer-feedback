@@ -178,11 +178,11 @@ export function createPromptEditor({ el, overrides, getContext, onChange = () =>
   /** 고친 양이 QR 한 장에 담기는지 눈금으로 보여 준다. 재는 일이 비동기라 가장 나중에 잰 값만 쓴다. */
   async function refreshCarry(n) {
     const seq = (measureSeq += 1);
-    // 가져가기 QR은 키 QR에 지시를 함께 담는 것이라, 키를 연결한 사람만 쓴다.
+    // 가져가기 QR은 지금 연결된 키와 고친 지시를 함께 담아 새로 만드는 QR이라(키 QR에 덧붙이는 게 아님), 키를 연결한 사람만 쓴다.
     const ready = n > 0 && carry.hasKey();
     el.carryHelp.textContent = carry.hasKey()
-      ? "키와 함께 QR 한 장으로 폰에 담아 두면, 다음에 스캔 한 번으로 불러와요."
-      : "키를 연결하면 고친 지시를 키와 함께 QR 한 장에 담아 갈 수 있어요.";
+      ? "키와 이 지시를 새 QR 한 장에 담아 폰에 두면, 다음에 키 연결 창에서 한 번 비춰 둘 다 불러와요."
+      : "Gemini API 키를 연결하면 키와 이 지시를 함께 담은 새 QR을 만들 수 있어요. 다음엔 키 QR 대신 이 QR 하나만 비추면 돼요.";
     el.carryGauge.classList.toggle("hidden", !ready);
     el.carryGaugeText.classList.toggle("hidden", !ready);
     if (!ready) {

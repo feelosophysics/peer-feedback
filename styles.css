@@ -467,17 +467,21 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
 .timing-table th { color: var(--text-muted); font-weight: 600; }
 
 /* ── 대화 돌아보기: 두 사람 나란히 ──
-   두 사람 색은 적록색약에도 갈리는 파랑·주황이고, 모양(● ▲)·이름·좌우 위치로도 나눈다.
+   두 사람 색은 적록색약에도 갈리는 파랑·주황이고, 이름 배지·좌우 위치로도 나눈다(●▲ 기호는 ○/△처럼 정도로 읽혀 쓰지 않는다).
    대화 흐름은 사람 색과 겹치지 않게 회색 명도 + 무늬(단색·빗금·점)로 구간을 나눈다. */
 .who-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
 .who { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 14px; background: var(--surface); font-size: 15px; font-weight: 700; }
 .who small { font-size: 13px; font-weight: 500; color: var(--text-sub); }
-.mk { flex: none; display: inline-block; width: 12px; height: 12px; }
-.mk-a { border-radius: 50%; background: var(--pa); }
-.mk-b { width: 0; height: 0; border-left: 7px solid transparent; border-right: 7px solid transparent; border-bottom: 12px solid var(--pb-mark); }
-.mk-t { flex: none; font-size: 13px; line-height: 1; }
-.mk-t-a { color: var(--pa); }
-.mk-t-b { color: var(--pb-mark); }
+/* 이름 배지: 사람 색을 채우고 이름을 적는다. 노랑 바탕엔 진한 글자(노랑은 글자색으로 쓰지 않는다) */
+.who-badge { flex: none; display: inline-block; max-width: 9em; padding: 1px 7px; overflow: hidden; border-radius: 6px; font-size: 12px; font-weight: 700; font-style: normal; line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; vertical-align: 1px; }
+.wb-a { background: var(--pa); color: #fff; }
+.wb-b { background: var(--pb); color: #2b1800; }
+.split .wb-a { background: #fff; color: var(--pa); }
+.split .wb-b { background: #fff; color: var(--pb-text); }
+/* 말 빠르기 눈금 위 사람 색 막대(이름은 옆 배지가 알린다) */
+.mk { flex: none; display: block; width: 3px; height: 14px; border-radius: 2px; }
+.mk-a { background: var(--pa); }
+.mk-b { background: var(--pb-mark); }
 
 .rv-card { background: var(--surface); border-radius: var(--radius); padding: 20px 22px; margin-bottom: 12px; }
 .rv-title { margin: 0 0 2px; font-size: 17px; font-weight: 700; }
@@ -509,12 +513,12 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
 .flow-terms { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
 .flow-terms p { margin: 0 0 8px; font-size: 13px; color: var(--text-sub); }
 .term-chip { display: inline-flex; align-items: center; gap: 5px; margin: 0 6px 6px 0; padding: 5px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-alt); font-size: 13.5px; font-weight: 600; }
-.term-chip em { font-size: 12.5px; font-style: normal; font-weight: 500; color: var(--text-sub); }
+.term-chip em { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-style: normal; font-weight: 500; color: var(--text-sub); }
 .term-chip.is-explained { border: 2px solid #333d4b; background: #fff; }
 
 /* 말한 몫: 막대 하나를 둘이 나눠 갖고, 칸 안에 이름과 %를 글자로 */
 .split { display: flex; gap: 3px; height: 40px; margin-bottom: 8px; border-radius: 12px; overflow: hidden; }
-.split > div { display: flex; align-items: center; min-width: 0; padding: 0 12px; overflow: hidden; font-size: 14px; font-weight: 700; white-space: nowrap; }
+.split > div { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0 12px; overflow: hidden; font-size: 14px; font-weight: 700; white-space: nowrap; }
 .split .a { background: var(--pa); color: #fff; }
 .split .b { justify-content: flex-end; background: var(--pb); color: #2b1800; }
 .split-legend { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--text-sub); }
@@ -524,11 +528,11 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
 .rate-line { position: absolute; left: 0; right: 0; top: 28px; height: 4px; border-radius: 2px; background: var(--border); }
 .rate-ref { position: absolute; top: 22px; height: 16px; border-radius: 4px; background: repeating-linear-gradient(135deg, #c3c9d0 0 4px, #e5e8eb 4px 8px); }
 .rate-mark { position: absolute; top: 24px; transform: translateX(-50%); }
-.rate-mark span { position: absolute; left: 50%; transform: translateX(-50%); font-size: 12px; font-weight: 700; white-space: nowrap; }
-.rate-mark.is-a span { bottom: 16px; color: var(--pa); }
-.rate-mark.is-b span { top: 16px; color: var(--pb-text); }
-.rate-mark.at-start span { left: -6px; transform: none; }
-.rate-mark.at-end span { left: auto; right: -6px; transform: none; }
+.rate-mark > span { position: absolute; left: 50%; display: flex; align-items: center; gap: 4px; transform: translateX(-50%); font-size: 12px; font-weight: 700; white-space: nowrap; }
+.rate-mark.is-a > span { bottom: 16px; color: var(--pa); }
+.rate-mark.is-b > span { top: 16px; color: var(--pb-text); }
+.rate-mark.at-start > span { left: -6px; transform: none; }
+.rate-mark.at-end > span { left: auto; right: -6px; transform: none; }
 .rate-ticks { display: flex; justify-content: space-between; margin: 0 8px; font-size: 12px; color: var(--text-subtle); }
 
 /* 접어 둔 근거 */
@@ -539,7 +543,7 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
 .ev li:last-child { border-bottom: 0; }
 .ev time { flex: none; width: 44px; color: var(--text-subtle); font-variant-numeric: tabular-nums; }
 .ev .q { flex: 1; min-width: 0; }
-.ev .tag { flex: none; font-size: 12px; color: var(--text-sub); }
+.ev .tag { flex: none; display: inline-flex; align-items: flex-start; gap: 4px; font-size: 12px; color: var(--text-sub); }
 
 /* 피드백에 쓸 재료 */
 .crit { padding: 14px 0; border-top: 1px solid var(--border); }
@@ -632,7 +636,7 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
   --pa-soft: #e7f0fe;
   --pb: #f5a623;
   --pb-text: #8a5300;
-  --pb-mark: #c47d00; /* 흰 바탕 위 ▲ 표시(도형 대비 3:1 이상) */
+  --pb-mark: #c47d00; /* 흰 바탕 위 사람 색 막대(대비 3:1 이상) */
   --pb-soft: #fff4dc;
 }
 body { background: var(--sea-deep); }

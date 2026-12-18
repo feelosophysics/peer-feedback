@@ -1,5 +1,5 @@
 // 대화 돌아보기 탭: 두 사람을 같은 기준으로 나란히 보여 준다(대화 흐름·말한 몫·말 빠르기·질문과 되물음·피드백에 쓸 재료).
-// 두 사람은 색만이 아니라 모양(● ▲)·이름·좌우 위치로도 나눈다(색약). 숫자는 점수가 아니라 센 값이고, 근거 인용을 앞에 둔다.
+// 두 사람은 색만이 아니라 이름 배지·좌우 위치로도 나눈다(색약). ●▲ 같은 기호는 ○/△(잘함/보통)처럼 정도로 읽혀 쓰지 않는다. 숫자는 점수가 아니라 센 값이고, 근거 인용을 앞에 둔다.
 // 초안 탭의 '플랫폼 기준에 닿은 문장'도 여기서 그린다. 모델이나 대본에서 온 글자는 모두 textContent로만 넣는다.
 import { formatSeconds } from "./metrics.js";
 import { labelOfRole } from "./habits.js";
@@ -14,7 +14,6 @@ function makeEl(tag, className, text) {
   return node;
 }
 
-const MARK = ["●", "▲"];
 const SIDE = ["a", "b"];
 const shortQuote = (q, n = 60) => (q.length > n ? `${q.slice(0, n)}…` : q);
 
@@ -23,7 +22,7 @@ function formatDuration(sec) {
   return s < 60 ? `${s}초` : `${Math.floor(s / 60)}분 ${s % 60}초`;
 }
 
-/** 왼쪽(●)에 평가자, 오른쪽(▲)에 피평가자. 역할을 모르면 대본 순서. */
+/** 왼쪽에 평가자, 오른쪽에 피평가자. 역할을 모르면 대본 순서. */
 export function sideOrder(analysis, roles) {
   const a = labelOfRole(roles, "평가자");
   const b = labelOfRole(roles, "피평가자");
@@ -36,14 +35,16 @@ function lineTime(analysis, line) {
   return analysis.time.basis === "time" && Number.isFinite(e?.start) ? formatSeconds(e.start) : `${line}번째 줄`;
 }
 
-/** 사람 표시: 글자(● ▲)에 사람 색을 입힌다. shape면 눈금 위에 찍는 도형 */
-function marker(i, shape = false) {
-  if (shape) {
-    const m = makeEl("i", `mk mk-${SIDE[i]}`);
-    m.setAttribute("aria-hidden", "true");
-    return m;
-  }
-  return makeEl("span", `mk-t mk-t-${SIDE[i]}`, MARK[i]);
+/** 사람 표시: 사람 색을 채운 이름 배지 */
+function badge(i, name) {
+  return makeEl("span", `who-badge wb-${SIDE[i]}`, name);
+}
+
+/** 말 빠르기 눈금 위에 찍는 사람 색 막대(이름은 옆 배지가 알린다) */
+function tick(i) {
+  const m = makeEl("i", `mk mk-${SIDE[i]}`);
+  m.setAttribute("aria-hidden", "true");
+  return m;
 }
 
 function card(title, why) {
@@ -55,12 +56,13 @@ function card(title, why) {
 
 function sideName(i, label, roleText, extra = "") {
   const p = makeEl("p", "side-name");
-  p.appendChild(marker(i));
-  p.appendChild(document.createTextNode(`${label}${roleText ? ` · ${roleText}` : ""}${extra}`));
+  p.appendChild(badge(i, label));
+  const rest = `${roleText ? ` · ${roleText}` : ""}${extra}`;
+  if (rest) p.appendChild(document.createTextNode(rest));
   return p;
 }
 
-/** 접어 두는 근거 목록. items: [{ line, quote, tag }] */
+/** 접어 두는 근거 목록. items: [{ line, quote, tag, who: [사람 순번, 이름] }] */
 function evidence(analysis, summary, items) {
   if (!items.length) return null;
   const box = makeEl("details", "ev");
@@ -70,7 +72,10 @@ function evidence(analysis, summary, items) {
     const li = makeEl("li");
     li.appendChild(makeEl("time", "", lineTime(analysis, it.line)));
     li.appendChild(makeEl("span", "q", `“${shortQuote(it.quote)}”`));
-    li.appendChild(makeEl("span", "tag", it.tag));
+    const tag = makeEl("span", "tag");
+    if (it.who && it.who[0] >= 0) tag.appendChild(badge(...it.who));
+    tag.appendChild(document.createTextNode(it.tag));
+    li.appendChild(tag);
     ul.appendChild(li);
   }
   box.appendChild(ul);
@@ -125,8 +130,9 @@ function flowCard(analysis, order) {
     box.appendChild(makeEl("p", "", "대화에 나온 미션 용어 · 진한 테두리는 왜·어떻게까지 설명한 용어"));
     for (const t of terms) {
       const chip = makeEl("span", `term-chip${t.explainedBy.length ? " is-explained" : ""}`, t.term);
-      const who = t.explainedBy.map((s) => MARK[order.indexOf(s)]).filter(Boolean).join("");
-      chip.appendChild(makeEl("em", "", t.explainedBy.length ? `설명 ${who}` : "이름만"));
+      const em = makeEl("em", "", t.explainedBy.length ? "설명" : "이름만");
+      for (const s of t.explainedBy) if (order.includes(s)) em.appendChild(badge(order.indexOf(s), s));
+      chip.appendChild(em);
       box.appendChild(chip);
     }
     sec.appendChild(box);
@@ -144,7 +150,11 @@ function talkCard(analysis, order) {
   const pct = order.map((s) => Math.round(((analysis.per[s]?.talk || 0) / total) * 100));
   bar.setAttribute("aria-label", `말한 몫: ${order.map((s, i) => `${s} ${pct[i]}%`).join(", ")}`);
   order.forEach((s, i) => {
-    const part = makeEl("div", SIDE[i], i === 0 ? `${MARK[0]} ${s} ${pct[0]}%` : `${s} ${pct[1]}% ${MARK[1]}`);
+    // 바깥쪽 끝에 이름 배지: 왼쪽 사람은 배지 → 몫, 오른쪽 사람은 몫 → 배지
+    const part = makeEl("div", SIDE[i]);
+    const share = document.createTextNode(`${pct[i]}%`);
+    if (i === 0) part.append(badge(i, s), share);
+    else part.append(share, badge(i, s));
     part.style.flex = String(Math.max(1, pct[i]));
     bar.appendChild(part);
   });
@@ -163,7 +173,7 @@ function talkCard(analysis, order) {
       const line = analysis.per[s]?.longTurns?.slice().sort((x, y) => (time.longTurn.sizeOf?.[y] || 0) - (time.longTurn.sizeOf?.[x] || 0))[0];
       if (!line) return null;
       const size = time.longTurn.sizeOf?.[line] || 0;
-      return { line, quote: analysis.entries[line - 1].text, tag: `${MARK[i]} ${byTime ? formatDuration(size) : `${Math.round(size)}자`}` };
+      return { line, quote: analysis.entries[line - 1].text, who: [i, s], tag: byTime ? formatDuration(size) : `${Math.round(size)}자` };
     })
     .filter(Boolean);
   const ev = evidence(analysis, "가장 길게 말한 차례", longs);
@@ -196,8 +206,10 @@ function rateCard(analysis, order) {
     const edge = pos < 0.15 ? " at-start" : pos > 0.85 ? " at-end" : "";
     const m = makeEl("div", `rate-mark is-${SIDE[i]}${edge}`);
     m.style.left = at(rates[i]);
-    m.appendChild(makeEl("span", "", `${MARK[i]} ${s} ${rates[i].toFixed(1)}`));
-    m.appendChild(marker(i, true));
+    const label = makeEl("span");
+    label.append(badge(i, s), document.createTextNode(rates[i].toFixed(1)));
+    m.appendChild(label);
+    m.appendChild(tick(i));
     scale.appendChild(m);
   });
   sec.appendChild(scale);
@@ -221,8 +233,8 @@ function questionCard(analysis, order, roles) {
   });
   sec.appendChild(pair);
   const items = [
-    ...analysis.confusions.map((c) => ({ line: c.line, quote: c.quote, tag: `${MARK[order.indexOf(c.speaker)] || ""} 되물음` })),
-    ...analysis.questions.map((q) => ({ line: q.line, quote: q.quote, tag: `${MARK[order.indexOf(q.speaker)] || ""} 질문${q.answered ? " · 답 받음" : ""}` }))
+    ...analysis.confusions.map((c) => ({ line: c.line, quote: c.quote, who: [order.indexOf(c.speaker), c.speaker], tag: "되물음" })),
+    ...analysis.questions.map((q) => ({ line: q.line, quote: q.quote, who: [order.indexOf(q.speaker), q.speaker], tag: `질문${q.answered ? " · 답 받음" : ""}` }))
   ].sort((x, y) => x.line - y.line);
   const ev = evidence(analysis, `대본에서 보기 (${items.length}줄)`, items);
   if (ev) sec.appendChild(ev);
@@ -285,8 +297,7 @@ export function renderReflectionView(container, view) {
   const who = makeEl("div", "who-row");
   order.forEach((s, i) => {
     const w = makeEl("div", "who");
-    w.appendChild(marker(i));
-    w.appendChild(document.createTextNode(`${s} `));
+    w.appendChild(badge(i, s));
     w.appendChild(makeEl("small", "", roles[s]?.role || ""));
     who.appendChild(w);
   });
