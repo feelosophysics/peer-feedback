@@ -53,7 +53,7 @@ function rawHttpRequest({ port, method = "GET", reqPath = "/", headers = {}, bod
   });
 }
 
-test("server.mjs serves static ES modules, blocks path traversal & SSRF, and never logs secrets", async (t) => {
+test("server.mjs serves static ES modules and blocks path traversal", async (t) => {
   const startPort = await getFreePort();
   const child = spawn(process.execPath, ["server.mjs", "--no-open", "--port", String(startPort)], {
     cwd: PROJECT_DIR,
@@ -107,7 +107,7 @@ test("server.mjs serves static ES modules, blocks path traversal & SSRF, and nev
     assert.equal(cssRes.headers["content-type"], "text/css; charset=utf-8");
     assert.equal(cssRes.headers["cache-control"], "no-store");
 
-    for (const jsPath of ["/src/app.js", "/src/provider-openai.js", "/src/provider-gemini.js", "/src/llm.js", "/src/recorder.js", "/src/recordings.js", "/src/ui.js", "/src/audio.js", "/src/utils.js"]) {
+    for (const jsPath of ["/src/app.js", "/src/provider-gemini.js", "/src/llm.js", "/src/recorder.js", "/src/recordings.js", "/src/ui.js", "/src/audio.js", "/src/utils.js"]) {
       const jsRes = await rawHttpRequest({ port: boundPort, reqPath: jsPath });
       assert.equal(jsRes.status, 200, `${jsPath} should return 200`);
       assert.equal(jsRes.headers["content-type"], "text/javascript; charset=utf-8");
@@ -148,83 +148,12 @@ test("server.mjs serves static ES modules, blocks path traversal & SSRF, and nev
       "/README.md",
       "/tests/unit.test.mjs",
       "/.gitignore",
-      "/.git/HEAD"
+      "/.git/HEAD",
+      "/api/proxy/v1/models"
     ];
     for (const reqPath of forbiddenFiles) {
       const res = await rawHttpRequest({ port: boundPort, reqPath });
       assert.ok(res.status === 403 || res.status === 404, `${reqPath} should not be served (got ${res.status})`);
     }
-  });
-
-  await t.test("serves /api/health and enforces SSRF, path, and method policies on /api/proxy", async () => {
-    const healthRes = await rawHttpRequest({ port: boundPort, reqPath: "/api/health" });
-    assert.equal(healthRes.status, 200);
-    const healthJson = JSON.parse(healthRes.body);
-    assert.equal(healthJson.ok, true);
-    assert.equal(healthJson.proxy, true);
-    assert.equal(healthJson.runtime, "node");
-
-    const optRes = await rawHttpRequest({
-      port: boundPort,
-      method: "OPTIONS",
-      reqPath: "/api/proxy/v1/models"
-    });
-    assert.equal(optRes.status, 204);
-
-    const delRes = await rawHttpRequest({
-      port: boundPort,
-      method: "DELETE",
-      reqPath: "/api/proxy/v1/models"
-    });
-    assert.equal(delRes.status, 405);
-
-    const badPathRes = await rawHttpRequest({
-      port: boundPort,
-      method: "GET",
-      reqPath: "/api/proxy/admin",
-      headers: { "X-Proxy-Target-Base": "https://api.example.com" }
-    });
-    assert.equal(badPathRes.status, 403);
-
-    const ssrfTargets = [
-      "http://example.com",
-      "https://127.0.0.1",
-      "https://localhost",
-      "https://169.254.169.254",
-      "https://10.0.0.1",
-      "https://user:pass@example.com",
-      "https://example.com/subpath"
-    ];
-    for (const target of ssrfTargets) {
-      const res = await rawHttpRequest({
-        port: boundPort,
-        method: "GET",
-        reqPath: "/api/proxy/v1/models",
-        headers: { "X-Proxy-Target-Base": target }
-      });
-      assert.equal(res.status, 403, `SSRF target ${target} must return 403`);
-    }
-  });
-
-  await t.test("never prints Authorization header or body in server logs", async () => {
-    const secretHeader = "sk-test-secret-do-not-log";
-    const secretBody = JSON.stringify({ secret: "body-token-never-log" });
-    const proxyErrRes = await rawHttpRequest({
-      port: boundPort,
-      method: "POST",
-      reqPath: "/api/proxy/v1/chat/completions",
-      headers: {
-        "X-Proxy-Target-Base": "https://nonexistent.example.invalid",
-        "Authorization": `Bearer ${secretHeader}`,
-        "Content-Type": "application/json",
-        "Content-Length": String(Buffer.byteLength(secretBody))
-      },
-      body: secretBody
-    });
-    assert.equal(proxyErrRes.status, 502);
-
-    const combinedLogs = `${stdoutText}\n${stderrText}`;
-    assert.equal(combinedLogs.includes(secretHeader), false);
-    assert.equal(combinedLogs.includes("body-token-never-log"), false);
   });
 });

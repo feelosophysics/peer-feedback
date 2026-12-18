@@ -3,37 +3,21 @@ import assert from "node:assert/strict";
 
 import {
   escapeHtml,
-  extractGatewayUrlParam,
   formatBytes,
   formatDuration,
   formatMMSS,
-  isGatewayChatModelAllowed,
+  isChatModelAllowed,
   isNetworkOrCorsError,
-  isOpenAiProtocolDisallowedError,
   normalizeAudioMimeType,
-  normalizeGatewayBaseUrl,
   parseGeminiVersion,
   parseModelJson,
-  sanitizeDraftText,
-  sortAllowedGatewayModels
+  sanitizeDraftText
 } from "../src/utils.js";
 import {
   buildFullAnalysisPrompt,
   buildRefinePrompt,
   buildWebLlmPrompt
 } from "../src/prompts.js";
-import {
-  buildChatMessages,
-  buildGatewayFetchRequest,
-  buildModelCandidates,
-  callGatewayOpenAiEndpoint,
-  callLLMWithFallback,
-  formatCorsOrNetworkMessage,
-  isJsonModeUnsupportedCached,
-  resetGatewayFeatureCache,
-  resolveGatewayPath,
-  runGatewayDiagnostics
-} from "../src/provider-openai.js";
 import {
   QR_KEY_SESSION_STORAGE,
   buildKeyQrPayload,
@@ -45,46 +29,21 @@ import { formatClock, parseClock, parseLabeledTranscript } from "../src/transcri
 import { createSpeechController } from "../src/speech.js";
 import { buildTimeline, normalizeConversationPoints, numberTranscriptLines, splitTranscriptLines } from "../src/metrics.js";
 
-test("normalizeGatewayBaseUrl strips endpoints and ensures https", () => {
-  assert.equal(normalizeGatewayBaseUrl(""), "");
-  assert.equal(normalizeGatewayBaseUrl("api.example.com/"), "https://api.example.com");
-  assert.equal(normalizeGatewayBaseUrl("https://api.example.com/v1"), "https://api.example.com");
-  assert.equal(normalizeGatewayBaseUrl("https://api.example.com/v1/chat/completions"), "https://api.example.com");
-  assert.equal(normalizeGatewayBaseUrl("https://api.example.com/v1/models/"), "https://api.example.com");
-  assert.equal(normalizeGatewayBaseUrl("http://localhost:8000/v1/messages"), "http://localhost:8000");
-});
-
-test("extractGatewayUrlParam reads api/url/base from hash or query", () => {
-  assert.equal(extractGatewayUrlParam("#api=api.example.com/v1", ""), "https://api.example.com");
-  assert.equal(extractGatewayUrlParam("", "?base=https://gw.example.org/v1/models"), "https://gw.example.org");
-  assert.equal(extractGatewayUrlParam("#other=1", "?url=gw2.example.net"), "https://gw2.example.net");
-  assert.equal(extractGatewayUrlParam("", ""), "");
-});
-
 test("model filtering excludes legacy <= 2.5 and non-chat models", () => {
   assert.deepEqual(parseGeminiVersion("models/gemini-3.1-pro"), { major: 3, minor: 1, id: "gemini-3.1-pro" });
-  assert.equal(isGatewayChatModelAllowed("gemini-3-flash"), true);
-  assert.equal(isGatewayChatModelAllowed("claude-sonnet-4"), true);
-  assert.equal(isGatewayChatModelAllowed("gpt-5.4-mini"), true);
+  assert.equal(isChatModelAllowed("gemini-3-flash"), true);
+  assert.equal(isChatModelAllowed("claude-sonnet-4"), true);
+  assert.equal(isChatModelAllowed("gpt-5.4-mini"), true);
 
-  assert.equal(isGatewayChatModelAllowed("gemini-2.5-flash"), false);
-  assert.equal(isGatewayChatModelAllowed("gemini-2.0-pro"), false);
-  assert.equal(isGatewayChatModelAllowed("claude-3-5-sonnet"), false);
-  assert.equal(isGatewayChatModelAllowed("gpt-4o"), false);
-  assert.equal(isGatewayChatModelAllowed("whisper-1"), false);
-  assert.equal(isGatewayChatModelAllowed("gpt-image-1"), false);
-});
-
-test("sortAllowedGatewayModels filters, deduplicates, and preserves catalog order", () => {
-  const sorted = sortAllowedGatewayModels([
-    "gpt-4o",
-    "custom-alpha",
-    "claude-sonnet-4",
-    "gemini-2.5-pro",
-    "models/gemini-3-flash",
-    "gemini-3-flash"
-  ]);
-  assert.deepEqual(sorted, ["gemini-3-flash", "claude-sonnet-4", "custom-alpha"]);
+  assert.equal(isChatModelAllowed("gemini-2.5-flash"), false);
+  assert.equal(isChatModelAllowed("gemini-2.0-pro"), false);
+  assert.equal(isChatModelAllowed("claude-3-5-sonnet"), false);
+  assert.equal(isChatModelAllowed("gpt-4o"), false);
+  assert.equal(isChatModelAllowed("whisper-1"), false);
+  assert.equal(isChatModelAllowed("gpt-image-1"), false);
+  assert.equal(isChatModelAllowed("babbage-002"), false);
+  assert.equal(isChatModelAllowed("davinci-002"), false);
+  assert.equal(isChatModelAllowed("gpt-4o-mini-transcribe"), false);
 });
 
 test("parseModelJson handles raw JSON, fenced code blocks, and wrapped prose", () => {
@@ -95,11 +54,6 @@ test("parseModelJson handles raw JSON, fenced code blocks, and wrapped prose", (
 });
 
 test("error helpers and formatters behave consistently", () => {
-  assert.equal(
-    isOpenAiProtocolDisallowedError({ status: 403, message: "Key is not allowed for the OpenAI endpoint" }),
-    true
-  );
-  assert.equal(isOpenAiProtocolDisallowedError({ status: 401, message: "unauthorized" }), false);
   assert.equal(isNetworkOrCorsError(new TypeError("Failed to fetch")), true);
   assert.equal(isNetworkOrCorsError(new Error("CORS blocked")), true);
 
@@ -195,245 +149,6 @@ test("sanitizeDraftText strips markdown the feedback box cannot render", () => {
   const raw = "## 오늘 이야기\n**정말** 좋았어요\n* 첫째\n• 둘째\n- 셋째\n\n\n\n끝  ";
   assert.equal(sanitizeDraftText(raw), "오늘 이야기\n정말 좋았어요\n- 첫째\n- 둘째\n- 셋째\n\n끝");
   assert.equal(sanitizeDraftText("`코드`는 유지"), "`코드`는 유지");
-});
-
-test("buildChatMessages sends rules as system and material as user", () => {
-  assert.deepEqual(buildChatMessages("plain"), [{ role: "user", content: "plain" }]);
-
-  const split = buildChatMessages({ system: "규칙", user: "자료" });
-  assert.deepEqual(split, [
-    { role: "system", content: "규칙" },
-    { role: "user", content: "자료" }
-  ]);
-});
-
-test("API request builder and model candidate selection behave cleanly", () => {
-  const proxied = buildGatewayFetchRequest({
-    path: "/v1/models",
-    baseUrl: "https://api.example.com",
-    localProxyAvailable: true,
-    extraHeaders: { Authorization: "Bearer sk-test" }
-  });
-  assert.equal(proxied.url, "/api/proxy/v1/models");
-  assert.equal(proxied.headers["X-Proxy-Target-Base"], "https://api.example.com");
-
-  const direct = buildGatewayFetchRequest({
-    path: "v1/chat/completions",
-    baseUrl: "https://api.example.com",
-    localProxyAvailable: false
-  });
-  assert.equal(direct.url, "https://api.example.com/v1/chat/completions");
-  assert.equal(direct.headers["X-Proxy-Target-Base"], undefined);
-
-  const auto = buildModelCandidates({ selectedModel: "auto", syncedModels: ["claude-sonnet-4", "gemini-3-flash"] });
-  assert.deepEqual(auto.slice(0, 2), ["claude-sonnet-4", "gemini-3-flash"]);
-  const picked = buildModelCandidates({ selectedModel: "gemini-3-flash", syncedModels: ["claude-sonnet-4", "gemini-3-flash"] });
-  assert.equal(picked[0], "gemini-3-flash");
-  assert.equal(picked.filter((m) => m === "gemini-3-flash").length, 1);
-  assert.throws(() => buildModelCandidates({ selectedModel: "__custom__", customModel: "  " }));
-
-  const customFirst = buildModelCandidates({ selectedModel: "__custom__", customModel: "models/gemini-3-pro" });
-  assert.equal(customFirst[0], "gemini-3-pro");
-
-  assert.match(formatCorsOrNetworkMessage("https://api.example.com", "Failed to fetch", false), /node server\.mjs/);
-  assert.match(formatCorsOrNetworkMessage("https://api.example.com", "Failed to fetch", true), /로컬 프록시/);
-});
-
-async function withStubbedGlobals({ fetchImpl, withLocalhostWindow = false }, fn) {
-  const prevFetch = globalThis.fetch;
-  const hasWindow = Object.prototype.hasOwnProperty.call(globalThis, "window");
-  const prevWindow = globalThis.window;
-  const hasFileReader = Object.prototype.hasOwnProperty.call(globalThis, "FileReader");
-  const prevFileReader = globalThis.FileReader;
-
-  globalThis.fetch = fetchImpl;
-  if (withLocalhostWindow) {
-    globalThis.window = {
-      location: {
-        protocol: "http:",
-        hostname: "localhost"
-      }
-    };
-    globalThis.FileReader = class MockFileReader {
-      readAsDataURL(blob) {
-        blob
-          .arrayBuffer()
-          .then((buf) => {
-            const mime = blob.type || "application/octet-stream";
-            this.result = `data:${mime};base64,${Buffer.from(buf).toString("base64")}`;
-            this.onload?.();
-          })
-          .catch((err) => {
-            this.error = err;
-            this.onerror?.();
-          });
-      }
-    };
-  }
-
-  try {
-    return await fn();
-  } finally {
-    globalThis.fetch = prevFetch;
-    if (withLocalhostWindow) {
-      if (hasWindow) globalThis.window = prevWindow;
-      else delete globalThis.window;
-
-      if (hasFileReader) globalThis.FileReader = prevFileReader;
-      else delete globalThis.FileReader;
-    }
-    resetGatewayFeatureCache();
-  }
-}
-
-function makeJsonResponse(status, obj) {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    async json() {
-      return obj;
-    },
-    async text() {
-      return JSON.stringify(obj);
-    }
-  };
-}
-
-test("callGatewayOpenAiEndpoint retries without response_format on 400 unsupported_feature and caches per (baseUrl, modelId)", async () => {
-  resetGatewayFeatureCache();
-  const calls = [];
-  const fallbackEvents = [];
-
-  await withStubbedGlobals(
-    {
-      fetchImpl: async (url, init) => {
-        const body = JSON.parse(init.body);
-        calls.push({ url, body });
-        if (body.response_format) {
-          return makeJsonResponse(400, {
-            error: {
-              message: "Requested feature is not supported.",
-              type: "invalid_request_error",
-              code: "unsupported_feature"
-            }
-          });
-        }
-        return makeJsonResponse(200, {
-          choices: [{ message: { content: '{"ok":true}' } }]
-        });
-      }
-    },
-    async () => {
-      const baseUrl = "https://gw1.example.com";
-      const modelId = "gemini-3-flash";
-
-      const first = await callGatewayOpenAiEndpoint({
-        baseUrl,
-        apiKey: "sk-test-key",
-        localProxyAvailable: false,
-        modelId,
-        prompt: "hello",
-        options: {
-          onJsonModeFallback: (id) => fallbackEvents.push(id)
-        }
-      });
-      assert.equal(first, '{"ok":true}');
-      assert.equal(calls.length, 2);
-      assert.deepEqual(calls[0].body.response_format, { type: "json_object" });
-      assert.equal(calls[1].body.response_format, undefined);
-      assert.deepEqual(fallbackEvents, [modelId]);
-      assert.equal(isJsonModeUnsupportedCached(baseUrl, modelId), true);
-
-      // Second call for the same (baseUrl, modelId) skips response_format directly (1 roundtrip)
-      const second = await callGatewayOpenAiEndpoint({
-        baseUrl,
-        apiKey: "sk-test-key",
-        localProxyAvailable: false,
-        modelId,
-        prompt: "hello again"
-      });
-      assert.equal(second, '{"ok":true}');
-      assert.equal(calls.length, 3);
-      assert.equal(calls[2].body.response_format, undefined);
-
-      // Different modelId or different baseUrl is not affected by the cached entry
-      await callGatewayOpenAiEndpoint({
-        baseUrl,
-        apiKey: "sk-test-key",
-        localProxyAvailable: false,
-        modelId: "claude-sonnet-4",
-        prompt: "other model"
-      });
-      assert.equal(calls.length, 5);
-      assert.deepEqual(calls[3].body.response_format, { type: "json_object" });
-      assert.equal(calls[4].body.response_format, undefined);
-
-      await callGatewayOpenAiEndpoint({
-        baseUrl: "https://gw2.example.com",
-        apiKey: "sk-test-key",
-        localProxyAvailable: false,
-        modelId,
-        prompt: "other base"
-      });
-      assert.equal(calls.length, 7);
-      assert.deepEqual(calls[5].body.response_format, { type: "json_object" });
-
-      // Resetting cache restores initial response_format attempt
-      resetGatewayFeatureCache();
-      assert.equal(isJsonModeUnsupportedCached(baseUrl, modelId), false);
-      await callGatewayOpenAiEndpoint({
-        baseUrl,
-        apiKey: "sk-test-key",
-        localProxyAvailable: false,
-        modelId,
-        prompt: "after reset"
-      });
-      assert.equal(calls.length, 9);
-      assert.deepEqual(calls[7].body.response_format, { type: "json_object" });
-      assert.equal(calls[8].body.response_format, undefined);
-    }
-  );
-});
-
-test("runGatewayDiagnostics text probe sends max_tokens: 256 and formats empty HTTP 200 errors without (HTTP ?)", async () => {
-  resetGatewayFeatureCache();
-  const baseUrl = "https://gw-thinking.example.com";
-  const observedMaxTokens = [];
-
-  await withStubbedGlobals(
-    {
-      withLocalhostWindow: true,
-      fetchImpl: async (url, init) => {
-        if (url === "/api/health") {
-          return makeJsonResponse(200, { ok: true, proxy: true, runtime: "python" });
-        }
-        if (url === "/api/proxy/v1/models") {
-          return makeJsonResponse(200, {
-            data: [{ id: "gemini-3-flash" }]
-          });
-        }
-        if (url === "/api/proxy/v1/chat/completions") {
-          const body = JSON.parse(init.body);
-          observedMaxTokens.push(body.max_tokens);
-          return makeJsonResponse(200, {
-            choices: [{ message: { content: "" }, finish_reason: "length" }]
-          });
-        }
-        throw new Error(`Unexpected fetch URL: ${url}`);
-      }
-    },
-    async () => {
-      const diag = await runGatewayDiagnostics({
-        baseUrl,
-        apiKey: "sk-test-key"
-      });
-      assert.deepEqual(observedMaxTokens, [256]);
-      assert.equal(diag.status, "text_probe_failed");
-      assert.equal(diag.message, "텍스트 생성 점검 실패");
-      assert.doesNotMatch(diag.message, /HTTP \?/);
-      assert.match(diag.detail, /응답 텍스트 없음 \(length\)/);
-    }
-  );
 });
 
 test("createSpeechController recovers from InvalidStateError on restart, backs off on network errors after speech, and stops after 5 initial network errors", async () => {
@@ -888,52 +603,4 @@ test("QR key session module never touches localStorage", () => {
     if (hadLocal) globalThis.localStorage = prevLocal;
     else delete globalThis.localStorage;
   }
-});
-
-test("Gemini OpenAI-compatible base URL is normalized and paths drop the extra /v1", () => {
-  const gemini = "https://generativelanguage.googleapis.com/v1beta/openai";
-  assert.equal(normalizeGatewayBaseUrl("generativelanguage.googleapis.com"), gemini);
-  assert.equal(normalizeGatewayBaseUrl(`${gemini}/`), gemini);
-  assert.equal(normalizeGatewayBaseUrl(`${gemini}/chat/completions`), gemini);
-  assert.equal(resolveGatewayPath(gemini, "/v1/chat/completions"), "/chat/completions");
-  assert.equal(resolveGatewayPath("https://api.openai.com", "/v1/models"), "/v1/models");
-
-  const direct = buildGatewayFetchRequest({ path: "/v1/chat/completions", baseUrl: gemini, localProxyAvailable: false });
-  assert.equal(direct.url, `${gemini}/chat/completions`);
-});
-
-test("synced models are tried before the static catalog and legacy OpenAI models are filtered", () => {
-  const pool = buildModelCandidates({ selectedModel: "auto", syncedModels: ["gemini-3-flash-preview"] });
-  assert.equal(pool[0], "gemini-3-flash-preview");
-  assert.equal(isGatewayChatModelAllowed("babbage-002"), false);
-  assert.equal(isGatewayChatModelAllowed("davinci-002"), false);
-  assert.equal(isGatewayChatModelAllowed("gpt-4o-mini-transcribe"), false);
-});
-
-test("runGatewayDiagnostics in direct mode calls the provider without the local proxy", async () => {
-  resetGatewayFeatureCache();
-  const gemini = "https://generativelanguage.googleapis.com/v1beta/openai";
-  const calls = [];
-  await withStubbedGlobals(
-    {
-      fetchImpl: async (url) => {
-        calls.push(url);
-        if (url === `${gemini}/models`) {
-          return makeJsonResponse(200, { data: [{ id: "models/gemini-3-flash-preview" }] });
-        }
-        if (url === `${gemini}/chat/completions`) {
-          return makeJsonResponse(200, { choices: [{ message: { content: '{"ok":true}' } }] });
-        }
-        throw new Error(`unexpected ${url}`);
-      }
-    },
-    async () => {
-      const result = await runGatewayDiagnostics({ baseUrl: gemini, apiKey: "test-key", directMode: true });
-      assert.equal(result.status, "text_ready");
-      assert.equal(result.runtime, "direct");
-      assert.equal(result.textProbeModel, "gemini-3-flash-preview");
-      assert.match(result.detail, /브라우저 직접 호출/);
-    }
-  );
-  assert.equal(calls.some((u) => u.startsWith("/api/")), false);
 });

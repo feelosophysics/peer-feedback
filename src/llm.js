@@ -1,10 +1,7 @@
-// 연결 설정({ baseUrl, apiKey, ... })을 보고 공급자를 고른다.
-// - Gemini 공식 주소: Gemini 고유 API. 녹음을 직접 받아적을 수 있다.
-// - 그 밖의 OpenAI 호환 주소(학습장 게이트웨이 등): 글만 보낸다.
+// 연결 설정({ baseUrl, apiKey, ... })을 보고 Gemini API를 부른다. Gemini 공식 주소와 키가 있어야 한다.
 import { buildAudioTranscriptPrompt } from "./prompts.js";
 import { isGeminiBaseUrl } from "./utils.js";
 import { callGeminiWithFallback, geminiModelCandidates, prepareGeminiAudio } from "./provider-gemini.js";
-import { callLLMWithFallback, runGatewayDiagnostics } from "./provider-openai.js";
 import { createModelSkipMemory } from "./model-limits.js";
 import { transcribeWithDedicatedModel } from "./provider-transcribe.js";
 import { raceGemini } from "./gemini-race.js";
@@ -17,11 +14,10 @@ export function modelSkipMemory() {
   return skipMemory;
 }
 
-/** "gemini" | "openai" | "none" */
+/** "gemini" | "none" */
 export function providerOf(config) {
   if (!config?.apiKey) return "none";
-  if (isGeminiBaseUrl(config.baseUrl)) return "gemini";
-  return config.baseUrl ? "openai" : "none";
+  return isGeminiBaseUrl(config.baseUrl) ? "gemini" : "none";
 }
 
 export function canTranscribeAudio(config) {
@@ -60,21 +56,6 @@ export async function generateJson({ config, prompt, signal, onLog, onModelUsed,
       onTiming,
       skipMemory: modelSkipMemory()
     });
-  }
-  if (provider === "openai") {
-    const res = await callLLMWithFallback({
-      baseUrl: config.baseUrl,
-      apiKey: config.apiKey,
-      localProxyAvailable: config.localProxyAvailable,
-      selectedModel: config.selectedModel,
-      customModel: config.customModel,
-      syncedModels: config.syncedModels,
-      prompt,
-      signal,
-      onLog,
-      onModelUsed
-    });
-    return { finishReason: "", ...res };
   }
   throw new Error("API 키가 없습니다. 연결 설정에서 키를 넣어 주세요.");
 }
@@ -142,9 +123,4 @@ export function cleanTranscriptText(text) {
     .replace(/^\s*```[a-z]*\s*\n?/i, "")
     .replace(/\n?```\s*$/i, "")
     .trim();
-}
-
-/** 게이트웨이 연결 확인. Gemini 키는 요청 수를 아끼려고 미리 확인하지 않는다(첫 호출에서 알게 됨). */
-export async function runDiagnostics({ config, onProgress, directMode }) {
-  return await runGatewayDiagnostics({ baseUrl: config.baseUrl, apiKey: config.apiKey, onProgress, directMode });
 }

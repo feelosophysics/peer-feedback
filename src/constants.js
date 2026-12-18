@@ -54,22 +54,6 @@ export const TRANSCRIBE_COOLDOWN_MS = 5 * 60 * 1000;
 // 조각을 동시에 받아적는 수. 조각 하나가 약 2만 토큰이라 분당 10만 토큰 한도 안에 들게 둘로 둔다.
 export const TRANSCRIBE_CONCURRENCY = 2;
 
-
-// 게이트웨이 경로(화면에서는 없앴고 llm.js에만 남음)가 쓰는 모델 목록
-export const GATEWAY_MODEL_CATALOG = [
-  { id: "gemini-3-flash", label: "gemini-3-flash (Google · 0.5x · 대본 1순위)" },
-  { id: "gemini-3.1-flash-lite", label: "gemini-3.1-flash-lite (Google · 0.5x · 경량)" },
-  { id: "gpt-5.4-mini", label: "gpt-5.4-mini (OpenAI · 0.5x · 대본 가성비)" },
-  { id: "claude-haiku-4", label: "claude-haiku-4 (Anthropic · 0.5x · 대본 가성비)" },
-  { id: "gpt-5-mini", label: "gpt-5-mini (OpenAI · 0.5x · 대본 가성비)" },
-  { id: "claude-sonnet-4", label: "claude-sonnet-4 (Anthropic · 1.0x · 한국어 피드백 추천)" },
-  { id: "gpt-5.4", label: "gpt-5.4 (OpenAI · 1.0x · 대본 표준)" },
-  { id: "gemini-3.1-pro", label: "gemini-3.1-pro (Google · 1.5x · 고정밀)" },
-  { id: "claude-opus-4-7", label: "claude-opus-4-7 (Anthropic · 1.5x · 최고급)" },
-  { id: "claude-opus-4-8", label: "claude-opus-4-8 (Anthropic · 1.5x · 최고급)" },
-  { id: "gpt-5.5", label: "gpt-5.5 (OpenAI · 2.0x · 최고급)" }
-];
-
 // 동료평가 플랫폼의 피드백 입력란 글자 수 상한
 export const DRAFT_CHAR_LIMIT = 2000;
 // 초안을 쓸 때 모델에게 주는 상한. 모델이 한국어 글자 수를 정확히 못 세서 입력란 상한보다 낮춘다.

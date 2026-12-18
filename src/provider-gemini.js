@@ -12,7 +12,7 @@ import { usageOfGenerate } from "./timing.js";
 import { blobToBase64 } from "./audio.js";
 import {
   formatBytes,
-  isGatewayChatModelAllowed,
+  isChatModelAllowed,
   isNetworkOrCorsError,
   normalizeAudioMimeType,
   parseGeminiVersion
@@ -70,7 +70,7 @@ export function pickGeminiModels(rawModels = []) {
     .filter(
       (id) =>
         /^gemini-\d+(\.\d+)?-/i.test(id) &&
-        isGatewayChatModelAllowed(id) &&
+        isChatModelAllowed(id) &&
         !/live|translate|thinking-exp|learnlm|image|robotics|omni/i.test(id)
     );
   const autoList = [...new Set([...GEMINI_ANALYSIS_MODELS, ...GEMINI_TRANSCRIBE_MODELS])];

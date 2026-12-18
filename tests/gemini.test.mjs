@@ -40,7 +40,7 @@ test("isGeminiBaseUrl recognizes the official host only, and providerOf picks th
   const gemini = { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", apiKey: "k" };
   assert.equal(providerOf(gemini), "gemini");
   assert.equal(canTranscribeAudio(gemini), true);
-  assert.equal(providerOf({ baseUrl: "https://api.example.com", apiKey: "k" }), "openai");
+  assert.equal(providerOf({ baseUrl: "https://api.example.com", apiKey: "k" }), "none");
   assert.equal(canTranscribeAudio({ baseUrl: "https://api.example.com", apiKey: "k" }), false);
   assert.equal(providerOf({ baseUrl: "https://api.example.com", apiKey: "" }), "none");
   assert.equal(providerOf({ baseUrl: "", apiKey: "k" }), "none");

@@ -1,4 +1,4 @@
-import { GATEWAY_MODEL_CATALOG, GEMINI_HOST } from "./constants.js";
+import { GEMINI_HOST } from "./constants.js";
 
 export function generateId(prefix = "id") {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -39,44 +39,15 @@ export function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
-export function normalizeGatewayBaseUrl(raw) {
-  let val = String(raw || "").trim();
-  if (!val) return "";
-  if (!/^https?:\/\//i.test(val)) {
-    val = `https://${val}`;
-  }
-  val = val.replace(/\/+$/, "");
-  // Gemini의 OpenAI 호환 주소: 끝점까지 붙여 넣었으면 떼고, 호스트만 넣었으면 .../v1beta/openai로 채운다.
-  val = val.replace(/(\/openai)\/(?:chat\/completions|models)$/i, "$1");
-  if (/^https:\/\/generativelanguage\.googleapis\.com$/i.test(val)) {
-    return `${val}/v1beta/openai`;
-  }
-  val = val.replace(/\/v1\/(?:chat\/completions|messages|models)$/i, "");
-  val = val.replace(/\/v1$/i, "");
-  val = val.replace(/\/+$/, "");
-  return val;
-}
-
 /** 주소가 Gemini 공식 API(generativelanguage.googleapis.com)면 true. 이때는 Gemini 고유 API로 부른다. */
 export function isGeminiBaseUrl(baseUrl) {
   try {
-    return new URL(normalizeGatewayBaseUrl(baseUrl)).hostname.toLowerCase() === GEMINI_HOST;
+    const raw = String(baseUrl || "").trim();
+    if (!raw) return false;
+    return new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).hostname.toLowerCase() === GEMINI_HOST;
   } catch {
     return false;
   }
-}
-
-export function extractGatewayUrlParam(hashStr = "", searchStr = "") {
-  for (const rawSource of [hashStr, searchStr]) {
-    if (!rawSource) continue;
-    const stripped = String(rawSource).replace(/^[#?]+/, "");
-    const params = new URLSearchParams(stripped);
-    const candidate = params.get("api") || params.get("url") || params.get("base");
-    if (candidate) {
-      return normalizeGatewayBaseUrl(candidate);
-    }
-  }
-  return "";
 }
 
 export function parseGeminiVersion(modelId) {
@@ -88,9 +59,9 @@ export function parseGeminiVersion(modelId) {
   return { major, minor, id: clean };
 }
 
-export function isGatewayChatModelAllowed(id) {
+export function isChatModelAllowed(id) {
   if (!id) return false;
-  // babbage·davinci·transcribe·search·computer-use: OpenAI에 직접 연결하면 목록에 섞여 오는 채팅용이 아닌 모델
+  // 녹음·글 생성(generateContent)용이 아닌 모델은 뺀다.
   if (/tts|image|imagen|veo|sora|embedding|whisper|moderation|realtime|audio|babbage|davinci|transcribe|search|computer-use/i.test(id)) {
     return false;
   }
@@ -98,25 +69,6 @@ export function isGatewayChatModelAllowed(id) {
   if (gemVer && gemVer.major < 3) return false;
   if (/^claude-3/i.test(id) || /^gpt-[34]/i.test(id)) return false;
   return true;
-}
-
-export function sortAllowedGatewayModels(rawIds) {
-  const cleaned = (Array.isArray(rawIds) ? rawIds : [])
-    .map((id) => String(id || "").replace(/^models\//, "").trim())
-    .filter(Boolean);
-  const filtered = Array.from(new Set(cleaned.filter(isGatewayChatModelAllowed)));
-  const catalogOrder = GATEWAY_MODEL_CATALOG.map((m) => m.id);
-
-  filtered.sort((a, b) => {
-    const ia = catalogOrder.indexOf(a);
-    const ib = catalogOrder.indexOf(b);
-    if (ia !== -1 && ib !== -1) return ia - ib;
-    if (ia !== -1) return -1;
-    if (ib !== -1) return 1;
-    return a.localeCompare(b);
-  });
-
-  return filtered;
 }
 
 export function normalizeAudioMimeType(mime) {
@@ -131,14 +83,6 @@ export function isNetworkOrCorsError(err) {
   if (!err) return false;
   if (err instanceof TypeError) return true;
   return /Failed to fetch|Load failed|NetworkError|CORS/i.test(err.message || "");
-}
-
-export function isOpenAiProtocolDisallowedError(err) {
-  return Boolean(
-    err &&
-    err.status === 403 &&
-    /not allowed for the openai|use an openai-compatible key|openai-compatible/i.test(err.message || "")
-  );
 }
 
 export function parseModelJson(rawText) {

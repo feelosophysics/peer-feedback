@@ -39,6 +39,23 @@
 - **직접 고쳐 봤다면:** 저장소를 fork해 고친 뒤 Pull Request를 보내 주세요.
 
 <details>
+<summary>코드를 고쳐 보고 싶다면: 내 PC에서 띄우기</summary>
+
+Node.js 18 이상이면 되고, 설치할 패키지는 없습니다.
+
+```powershell
+node server.mjs
+```
+
+브라우저에 `http://localhost:8765`가 열립니다. Pull Request를 보내기 전에 `node --test tests/*.test.mjs`로 테스트를 돌려 주세요.
+
+받아적기는 `gemini-transcribe-1`을 먼저 쓰고, 초안·분석은 일반 Gemini 모델이 한 번에 씁니다. 붐비거나 한도에 걸리면 다른 모델로 넘어갑니다. 모델 순서는 `src/constants.js`, 초안·분석의 재시도 규칙은 `src/gemini-race.js`, 받아적기의 재시도 규칙은 `src/provider-transcribe.js`에 있습니다.
+
+QR 생성에 [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 1.4.4(MIT)를 `vendor/qrcode.js`로 함께 둡니다.
+
+</details>
+
+<details>
 <summary>더 알아보기: 대화 돌아보기가 보는 것</summary>
 
 상대가 알아듣기 쉽게 말했는지를 다섯 갈래로 봅니다.
@@ -59,22 +76,5 @@
 폰이나 내 노트북에서 [키 QR 만들기](https://feelosophysics.github.io/peer-feedback/key-qr.html)를 열어 키를 QR로 만들고, 앱을 연 컴퓨터의 키 연결 창에서 `카메라 켜기`를 눌러 비춥니다. 공용 컴퓨터에서 내 Google 계정에 로그인하거나 긴 키를 옮겨 적지 않아도 되는 방법입니다. 앱을 연 컴퓨터에서 키를 바로 복사할 수 있다면 직접 붙여넣는 쪽이 더 빠릅니다.
 
 키 QR 만들기 페이지는 네트워크 요청을 막아 두어 키를 인터넷으로 보내지 못합니다. QR을 읽은 앱은 키를 그 탭에만 두고, 키 확인과 AI 호출을 위해 Google에만 보냅니다. QR에는 키가 그대로 들어 있습니다. QR 화면은 2분 뒤 사라지며, 스크린샷으로 남겼다면 그 사진은 키와 같으니 다른 사람에게 보내지 마세요.
-
-</details>
-
-<details>
-<summary>개발자용: 내 PC에서 실행하기</summary>
-
-Node.js 18 이상, 설치할 패키지 없음.
-
-```powershell
-node server.mjs
-```
-
-`http://localhost:8765`가 열립니다. 테스트는 `node --test tests/*.test.mjs`.
-
-받아적기는 `gemini-transcribe-1`을 먼저 쓰고, 초안·분석은 일반 Gemini 모델이 한 번에 씁니다. 붐비거나 한도에 걸리면 다른 모델로 넘어갑니다. 모델 순서는 `src/constants.js`, 초안·분석의 재시도 규칙은 `src/gemini-race.js`, 받아적기의 재시도 규칙은 `src/provider-transcribe.js`에 있습니다.
-
-QR 생성에 [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 1.4.4(MIT)를 `vendor/qrcode.js`로 함께 둡니다.
 
 </details>
