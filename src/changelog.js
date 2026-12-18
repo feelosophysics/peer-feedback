@@ -5,7 +5,7 @@ export const CHANGE_KINDS = { new: "새 기능", fast: "더 빠르게", better: 
 
 export const RELEASES = [
   {
-    at: "2026-12-18T23:00:00+09:00",
+    at: "2026-12-18T13:32:00+09:00",
     changes: [
       { kind: "better", title: "QR이 잘 안 읽히면 확대하라고 알려 줘요", desc: "키를 연결할 때 카메라 화면에 ‘사진을 확대해 QR을 크게 보여 주세요’ 안내가 잠깐 떠요. 한동안 못 읽으면 한 번 더 알려 줘요." },
       { kind: "fast", title: "초안을 더 빨리 받아요", desc: "AI 모델 세 개에 한꺼번에 보내고 가장 먼저 다 쓴 모델의 초안을 보여 줘요. 셋 다 답이 없으면 다른 모델로 한 번 더 시도해요." },
