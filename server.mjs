@@ -318,10 +318,6 @@ async function resolveAllowedStaticFile(pathname) {
   if (pathname === "/key-qr.html") {
     return { ok: true, filePath: KEY_QR_HTML_PATH, contentType: "text/html; charset=utf-8", label: "key-qr.html" };
   }
-  // QR 읽기 시험 페이지(시험이 끝나면 페이지와 함께 지운다)
-  if (pathname === "/qr-test.html") {
-    return { ok: true, filePath: path.join(__dirname, "qr-test.html"), contentType: "text/html; charset=utf-8", label: "qr-test.html" };
-  }
   if (pathname === "/vendor/qrcode.js") {
     return { ok: true, filePath: QRCODE_JS_PATH, contentType: "text/javascript; charset=utf-8", label: "vendor/qrcode.js" };
   }
