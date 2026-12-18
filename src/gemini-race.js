@@ -1,7 +1,9 @@
 // 초안·분석 호출을 스트리밍으로 받으며, 붐벼서 응답이 늦는 모델을 오래 기다리지 않는다.
 // - 서버가 503을 1–3분 붙잡았다 돌려주는 일이 있어(2026-12-15 로그), "응답이 흘러오기 시작했는가"로 살아 있는지 본다.
 // - 앞쪽 together개 모델은 처음부터 함께 보내고, 그 뒤 모델은 HEDGE_MS 동안 아무것도 오지 않을 때 더한다(보험).
-//   먼저 흘러오기 시작한 모델을 남기고 나머지는 취소한다. 함께 보내면 빠른 모델이 이기기 쉽지만 기다림이 줄어든다.
+// - 이기는 쪽: 한 모델씩 시차를 둘 때는 먼저 흘러오기 시작한 모델을 남기고 나머지를 취소한다(앞 모델 우선).
+//   firstToFinish면 흘러오기 시작해도 끊지 않고, 가장 먼저 답을 다 보낸 모델을 쓴다. 함께 보낸 요청은 이미 한도에
+//   세어졌으니 끝까지 돌리는 편이 빠르다(생각이 긴 모델이 먼저 흘러와도 늦게 끝날 수 있다).
 // - 생각 중에는 글이 오지 않으므로 생각 요약(includeThoughts)도 살아 있다는 신호로 받는다. 거부하면 빼고 다시 보낸다.
 // - 모든 모델이 붐빔(429·5xx)으로 실패하면 RETRY_ROUND_MS 쉬고 처음부터 한 번만 더 돈다.
 // - 취소한 요청도 하루 한도에 센다(정리 한 번에 최대 모델 수만큼).
@@ -125,6 +127,7 @@ export async function raceGemini({
   onTiming = null,
   skipMemory = null,
   together = 1,
+  firstToFinish = false,
   hedgeMs = HEDGE_MS,
   firstChunkMaxMs = FIRST_CHUNK_MAX_MS,
   stallMs = STALL_MS,
@@ -141,7 +144,8 @@ export async function raceGemini({
   return await new Promise((resolve, reject) => {
     const queue = [...usable];
     const lanes = new Map(); // model → { ctrl, startedAt, alive, lastAt, noThoughts }
-    let leader = null;
+    let leader = null; // 살아 있다고 처음 알린 모델(이 모델이 있으면 보험을 보내지 않는다)
+    let previewer = null; // 초안 미리 보기를 보여 주는 모델(firstToFinish에서 처음 글을 보낸 모델)
     let settled = false;
     let hedgeTimer = null;
     const noThoughts = new Set(); // 생각 요약을 거부한 모델
@@ -222,6 +226,13 @@ export async function raceGemini({
       else if (!leader) armHedge();
     }
 
+    // 실패한 모델이 살아 있던 대표·미리 보기였으면 아직 살아 있는 다른 모델에 넘긴다.
+    function handOver(model) {
+      const alive = [...lanes.entries()].find(([, l]) => l.alive)?.[0] || null;
+      if (leader === model) leader = alive;
+      if (previewer === model) previewer = null;
+    }
+
     function dropLane(model, why, { requeue = false, record = true } = {}) {
       const lane = lanes.get(model);
       if (!lane) return;
@@ -251,14 +262,16 @@ export async function raceGemini({
             leader = model;
             clearTimeout(hedgeTimer);
             hedgeTimer = null;
-            for (const other of [...lanes.keys()]) {
+            if (!firstToFinish) for (const other of [...lanes.keys()]) {
               if (other === model) continue;
               onLog?.(`${model}가 먼저 응답해 ${other} 요청을 취소합니다.`, "info");
               dropLane(other, "늦어 취소", { requeue: true });
             }
           }
         }
-        if (kind === "text" && leader === model) onPartial?.(text);
+        if (kind !== "text") return;
+        if (firstToFinish && !previewer) previewer = model;
+        if ((firstToFinish ? previewer : leader) === model) onPartial?.(text);
       };
       streamGenerate({ apiKey, model, body, signal: ctrl.signal, onChunk, fetchImpl }).then(
         (res) => {
@@ -267,6 +280,7 @@ export async function raceGemini({
           onTiming?.({ kind: "server", model, ms: now() - lane.startedAt, ok: true, tokens: res.usage });
           if (res.finishReason === "MAX_TOKENS") onLog?.(`${model}: 응답이 길이 한도에서 잘렸습니다.`, "warn");
           onModelUsed?.(model);
+          if (firstToFinish && lanes.size) onLog?.(`${model}가 먼저 다 써서 나머지 요청(${[...lanes.keys()].join(", ")})을 멈춥니다.`, "info");
           finish(resolve, { modelId: model, text: res.text, finishReason: res.finishReason });
         },
         (err) => {
@@ -293,7 +307,7 @@ export async function raceGemini({
           if (!limit && BUSY_STATUSES.includes(err.status)) busy.add(model);
           errors.push(`${model}: ${err.status ? `HTTP ${err.status} · ${String(err.serverMessage || "").slice(0, 120)}` : err.message}`);
           onLog?.(`${model} 실패(${err.status ? `HTTP ${err.status}` : err.message})${limit === "daily" ? " · 오늘 한도 다 씀" : ""}`, "warn");
-          if (leader === model) leader = null;
+          handOver(model);
           moveOn();
         }
       );
@@ -314,7 +328,7 @@ export async function raceGemini({
           errors.push(`${model}: 응답이 ${Math.round(stallMs / 1000)}초 멈춤`);
           onLog?.(`${model}: 응답이 ${Math.round(stallMs / 1000)}초 멈춰 끊습니다.`, "warn");
           dropLane(model, "멈춤");
-          if (leader === model) leader = null;
+          handOver(model);
           moveOn();
         }
       }

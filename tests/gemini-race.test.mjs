@@ -220,6 +220,55 @@ test("together sends the first models at once; the first to stream wins and the 
   assert.ok(logs.some((l) => /m2가 먼저 응답해 m3 요청을 취소/.test(l)));
 });
 
+test("firstToFinish keeps every model running and uses the first one to finish, not the first to stream", async () => {
+  const calls = [];
+  const logs = [];
+  const partials = [];
+  const res = await raceGemini({
+    ...opts,
+    together: 3,
+    firstToFinish: true,
+    models: ["m1", "m2", "m3", "m4"],
+    onLog: (m) => logs.push(m),
+    onPartial: (t) => partials.push(t),
+    fetchImpl: fakeFetch(
+      {
+        m1: { chunks: [[2, part("생각", true)], [200, part('{"drafts":[{"text":"늦음"}]}')]] }, // 먼저 흘러오지만 늦게 끝남
+        m2: { chunks: [[20, part('{"drafts":[{"text":"빠')], [10, part('름"}]}')]] },
+        m3: { delay: 1, status: 503 },
+        m4: { chunks: [[1, part("{}")]] }
+      },
+      calls
+    )
+  });
+  assert.equal(res.modelId, "m2");
+  assert.deepEqual(calls.map((c) => c.model), ["m1", "m2", "m3"]); // 누군가 살아 있어 보험은 보내지 않음
+  assert.ok(!logs.some((l) => /요청을 취소합니다/.test(l)));
+  assert.ok(logs.some((l) => /m2가 먼저 다 써서 나머지 요청\(m1\)을 멈춥니다/.test(l)));
+  assert.equal(partialDraftTexts(partials.at(-1))[0], "빠름");
+});
+
+test("firstToFinish moves the preview to another model when the previewing one fails", async () => {
+  const partials = [];
+  const res = await raceGemini({
+    ...opts,
+    together: 2,
+    firstToFinish: true,
+    models: ["m1", "m2"],
+    onPartial: (t) => partials.push(t),
+    fetchImpl: fakeFetch(
+      {
+        m1: { chunks: [[2, part('{"drafts":[{"text":"하나')], [500, part('"}]}')]] }, // 쓰다가 멈춤
+        m2: { chunks: [[100, part('{"drafts":[{"text":"둘"}]}')]] }
+      },
+      []
+    ),
+    stallMs: 50
+  });
+  assert.equal(res.modelId, "m2");
+  assert.equal(partialDraftTexts(partials.at(-1))[0], "둘");
+});
+
 test("the insurance model waits while the others run, and starts after the hedge time when all stay silent", async () => {
   const calls = [];
   const t0 = Date.now();
