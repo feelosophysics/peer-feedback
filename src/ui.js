@@ -30,10 +30,9 @@ export function renderConnectionChip(el, { connected, check = "" }) {
 }
 
 /** 진행 중 표시. text가 비면 숨긴다. */
-export function renderBusy(el, text, { cancellable = false } = {}) {
+export function renderBusy(el, text) {
   el.busyBox.classList.toggle("hidden", !text);
   el.busyText.textContent = text || "";
-  el.btnCancelBusy.classList.toggle("hidden", !cancellable);
 }
 
 function recordingLabel(rec) {

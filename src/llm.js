@@ -5,7 +5,7 @@ import { callGeminiWithFallback, geminiModelCandidates, prepareGeminiAudio } fro
 import { createModelSkipMemory } from "./model-limits.js";
 import { transcribeWithDedicatedModel } from "./provider-transcribe.js";
 import { raceGemini } from "./gemini-race.js";
-import { GEMINI_ANALYSIS_THINKING_LEVELS } from "./constants.js";
+import { GEMINI_ANALYSIS_THINKING_LEVELS, GEMINI_ANALYSIS_TOGETHER } from "./constants.js";
 
 let skipMemory = null;
 /** 하루 한도·없는 모델을 건너뛰는 기억(이 브라우저에 하나). 저장소가 없는 환경이면 null */
@@ -27,7 +27,7 @@ export function canTranscribeAudio(config) {
 /** 프롬프트로 JSON 글을 받는다. 돌려주는 값: { modelId, text, finishReason } */
 export async function generateJson({ config, prompt, signal, onLog, onModelUsed, onTiming = null, onPartial = null }) {
   const provider = providerOf(config);
-  // 스트리밍으로 받으며 늦는 모델을 기다리지 않고 다음 모델도 겹쳐 보낸다(gemini-race.js).
+  // 스트리밍으로 받으며 앞 모델들을 한꺼번에 보내고, 모두 조용하면 보험 모델도 더한다(gemini-race.js).
   if (provider === "gemini") {
     return await raceGemini({
       apiKey: config.apiKey,
@@ -35,6 +35,7 @@ export async function generateJson({ config, prompt, signal, onLog, onModelUsed,
       prompt,
       json: true,
       thinkingLevels: GEMINI_ANALYSIS_THINKING_LEVELS,
+      together: GEMINI_ANALYSIS_TOGETHER,
       signal,
       onLog,
       onModelUsed,

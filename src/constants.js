@@ -33,10 +33,18 @@ export const GEMINI_DEFAULT_BASE_URL = `https://${GEMINI_HOST}`;
 // 작업마다 최신 모델부터 쓴다. 붐비면 같은 모델로 기다렸다 다시 보내고, 하루 한도에 걸렸거나 없는 모델만 건너뛴다.
 // 받아적기 순서는 전용 모델(TRANSCRIBE_MODEL)이 실패했을 때 쓰는 대체 순서다. 초안·분석의 1순위(Hydrogen)는 하루 한도를 아끼려고 맨 뒤에 둔다.
 export const GEMINI_TRANSCRIBE_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-4-hydrogen"];
-export const GEMINI_ANALYSIS_MODELS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"];
+// 초안·분석: 앞의 GEMINI_ANALYSIS_TOGETHER개를 한꺼번에 보내 먼저 흘러온 모델을 쓰고(속도 우선, 2026-12-18 사용자 결정),
+// 마지막 모델은 그 셋이 15초 동안 조용하거나 모두 실패했을 때 출발하는 보험이다.
+export const GEMINI_ANALYSIS_MODELS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview"];
+export const GEMINI_ANALYSIS_TOGETHER = 3;
 // 모델마다 정해 두는 생각(thinking) 수준. 적지 않은 모델은 모델 기본값을 쓴다(Hydrogen은 high, 3.8·3.6은 medium).
-// 초안·분석은 대본에 있는 사실을 정리하는 일이라 low로 낮춰 기다리는 시간을 줄인다.
-export const GEMINI_ANALYSIS_THINKING_LEVELS = { "gemini-4-hydrogen": "low", "gemini-3.8-flash": "low", "gemini-3.6-flash": "low" };
+// 초안·분석은 대본에 있는 사실을 정리하는 일이라 low로 낮춰 기다리는 시간을 줄인다. 거부하면 빼고 다시 보낸다(gemini-race.js).
+export const GEMINI_ANALYSIS_THINKING_LEVELS = {
+  "gemini-4-hydrogen": "low",
+  "gemini-3.8-flash": "low",
+  "gemini-3.6-flash": "low",
+  "gemini-3-flash-preview": "low"
+};
 // 일반 모델로 대신 받아적을 때의 수준. 화자를 소리로 구분해야 해서 초안·분석만큼 낮추지 않는다.
 export const GEMINI_THINKING_LEVELS = { "gemini-4-hydrogen": "medium" };
 // 무료 등급의 분당 요청 한도(모델당 5회)를 넘지 않도록 같은 모델 호출 사이에 두는 간격

@@ -1,7 +1,7 @@
 // 초안·분석 호출을 스트리밍으로 받으며, 붐벼서 응답이 늦는 모델을 오래 기다리지 않는다.
 // - 서버가 503을 1–3분 붙잡았다 돌려주는 일이 있어(2026-12-15 로그), "응답이 흘러오기 시작했는가"로 살아 있는지 본다.
-// - 앞 모델이 HEDGE_MS 동안 아무것도 보내지 않으면 다음 모델에도 같은 요청을 보낸다(시차 겹쳐 보내기).
-//   먼저 흘러오기 시작한 모델을 남기고 나머지는 취소한다. 품질 순서(앞 모델 우선)를 지키려고 한꺼번에 보내지 않는다.
+// - 앞쪽 together개 모델은 처음부터 함께 보내고, 그 뒤 모델은 HEDGE_MS 동안 아무것도 오지 않을 때 더한다(보험).
+//   먼저 흘러오기 시작한 모델을 남기고 나머지는 취소한다. 함께 보내면 빠른 모델이 이기기 쉽지만 기다림이 줄어든다.
 // - 생각 중에는 글이 오지 않으므로 생각 요약(includeThoughts)도 살아 있다는 신호로 받는다. 거부하면 빼고 다시 보낸다.
 // - 모든 모델이 붐빔(429·5xx)으로 실패하면 RETRY_ROUND_MS 쉬고 처음부터 한 번만 더 돈다.
 // - 취소한 요청도 하루 한도에 센다(정리 한 번에 최대 모델 수만큼).
@@ -9,7 +9,7 @@ import { GEMINI_API_ROOT, buildGeminiRequest } from "./provider-gemini.js";
 import { classifyLimitError } from "./model-limits.js";
 import { usageOfGenerate } from "./timing.js";
 
-export const HEDGE_MS = 15000; // 이만큼 아무 응답이 없으면 다음 모델도 함께 보낸다
+export const HEDGE_MS = 15000; // 함께 보낸 모델 모두 이만큼 아무 응답이 없으면 다음 모델도 보낸다
 export const FIRST_CHUNK_MAX_MS = 90000; // 이만큼 아무 응답이 없으면 그 모델은 실패로 본다
 export const STALL_MS = 60000; // 흘러오다 이만큼 멈추면 실패로 본다
 export const RETRY_ROUND_MS = 10000; // 모두 붐벼 실패했을 때 한 바퀴 더 돌기 전에 쉬는 시간
@@ -107,7 +107,8 @@ const isKeyError = (err) =>
 const isThinkingRejection = (err) => err.status === 400 && /thought|thinking/i.test(String(err.serverMessage || err.message || ""));
 
 /**
- * 모델들을 시차를 두고 겹쳐 보내, 먼저 흘러오기 시작한 모델의 결과를 받는다.
+ * 모델들을 겹쳐 보내, 먼저 흘러오기 시작한 모델의 결과를 받는다.
+ * together: 처음부터 함께 보낼 앞쪽 모델 수(1이면 한 모델씩 시차를 둔다). 나머지는 hedgeMs마다 하나씩 더한다.
  * onPartial(text): 남은 모델이 쓰는 중인 글(초안 미리 보기용).
  * 돌려주는 값: { modelId, text, finishReason }
  */
@@ -123,6 +124,7 @@ export async function raceGemini({
   onPartial,
   onTiming = null,
   skipMemory = null,
+  together = 1,
   hedgeMs = HEDGE_MS,
   firstChunkMaxMs = FIRST_CHUNK_MAX_MS,
   stallMs = STALL_MS,
@@ -177,13 +179,20 @@ export async function raceGemini({
       hedgeTimer = setTimeout(() => {
         onTiming?.({ kind: "retryWait", model: again[0], ms: retryRoundMs });
         queue.push(...again);
-        launchNext();
+        launchTogether();
       }, retryRoundMs);
+    }
+
+    // 앞쪽 together개를 한꺼번에 띄우고, 마지막 하나는 launchNext로 띄워 그 뒤 모델의 대기 시간을 건다.
+    function launchTogether() {
+      for (let i = 1; i < together && queue.length > 1; i += 1) startLane(queue.shift());
+      launchNext();
     }
 
     // 다음 모델을 띄운다. 띄울 모델이 없고 달리는 모델도 없으면 한 바퀴 더 돌거나 실패.
     function launchNext() {
       clearTimeout(hedgeTimer);
+      hedgeTimer = null;
       if (settled || leader) return;
       const model = queue.shift();
       if (!model) {
@@ -193,13 +202,24 @@ export async function raceGemini({
         return;
       }
       startLane(model);
-      if (queue.length) {
-        hedgeTimer = setTimeout(() => {
-          if (settled || leader) return;
-          onLog?.(`${Math.round(hedgeMs / 1000)}초 동안 응답이 없어 ${queue[0]}에도 함께 보냅니다.`, "info");
-          launchNext();
-        }, hedgeMs);
-      }
+      armHedge();
+    }
+
+    // 달리는 모델이 모두 hedgeMs 동안 조용하면 다음(보험) 모델을 더한다.
+    function armHedge() {
+      if (!queue.length || hedgeTimer) return;
+      hedgeTimer = setTimeout(() => {
+        hedgeTimer = null;
+        if (settled || leader) return;
+        onLog?.(`${Math.round(hedgeMs / 1000)}초 동안 응답이 없어 ${queue[0]}에도 함께 보냅니다.`, "info");
+        launchNext();
+      }, hedgeMs);
+    }
+
+    // 한 모델이 실패했을 때: 다른 모델이 아직 달리면 보험 모델은 정해 둔 때를 기다리고, 아무도 없으면 바로 다음으로.
+    function moveOn() {
+      if (lanes.size === 0) launchNext();
+      else if (!leader) armHedge();
     }
 
     function dropLane(model, why, { requeue = false, record = true } = {}) {
@@ -230,6 +250,7 @@ export async function raceGemini({
           if (!leader) {
             leader = model;
             clearTimeout(hedgeTimer);
+            hedgeTimer = null;
             for (const other of [...lanes.keys()]) {
               if (other === model) continue;
               onLog?.(`${model}가 먼저 응답해 ${other} 요청을 취소합니다.`, "info");
@@ -273,7 +294,7 @@ export async function raceGemini({
           errors.push(`${model}: ${err.status ? `HTTP ${err.status} · ${String(err.serverMessage || "").slice(0, 120)}` : err.message}`);
           onLog?.(`${model} 실패(${err.status ? `HTTP ${err.status}` : err.message})${limit === "daily" ? " · 오늘 한도 다 씀" : ""}`, "warn");
           if (leader === model) leader = null;
-          launchNext();
+          moveOn();
         }
       );
     }
@@ -288,18 +309,18 @@ export async function raceGemini({
           errors.push(`${model}: ${Math.round(firstChunkMaxMs / 1000)}초 동안 응답 없음`);
           onLog?.(`${model}: ${Math.round(firstChunkMaxMs / 1000)}초 동안 응답이 없어 끊습니다.`, "warn");
           dropLane(model, "응답 없음");
-          launchNext();
+          moveOn();
         } else if (lane.alive && silentFor >= stallMs) {
           errors.push(`${model}: 응답이 ${Math.round(stallMs / 1000)}초 멈춤`);
           onLog?.(`${model}: 응답이 ${Math.round(stallMs / 1000)}초 멈춰 끊습니다.`, "warn");
           dropLane(model, "멈춤");
           if (leader === model) leader = null;
-          launchNext();
+          moveOn();
         }
       }
     }, tickMs);
 
-    launchNext();
+    launchTogether();
   });
 }
 

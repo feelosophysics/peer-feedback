@@ -1,7 +1,7 @@
 // 초안·분석 겹쳐 보내기: 늦는 모델을 기다리지 않고, 먼저 흘러오기 시작한 모델을 쓴다.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { GEMINI_ANALYSIS_MODELS, GEMINI_ANALYSIS_THINKING_LEVELS } from "../src/constants.js";
+import { GEMINI_ANALYSIS_MODELS, GEMINI_ANALYSIS_THINKING_LEVELS, GEMINI_ANALYSIS_TOGETHER } from "../src/constants.js";
 import { partialDraftTexts, raceGemini, readSseJson } from "../src/gemini-race.js";
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -194,6 +194,76 @@ test("a model that rejects the thinking level is resent without it, keeping thou
   };
   assert.equal((await raceGemini({ ...opts, models: ["m1"], thinkingLevels: { m1: "low" }, fetchImpl: strict })).modelId, "m1");
   assert.equal(bare.length, 3);
+});
+
+test("together sends the first models at once; the first to stream wins and the insurance model is not sent", async () => {
+  const calls = [];
+  const logs = [];
+  const res = await raceGemini({
+    ...opts,
+    together: 3,
+    models: ["m1", "m2", "m3", "m4"],
+    onLog: (m) => logs.push(m),
+    fetchImpl: fakeFetch(
+      {
+        m1: { chunks: [[30, part("{}")]] },
+        m2: { chunks: [[5, part("생각", true)], [5, part("{}")]] },
+        m3: { chunks: [[30, part("{}")]] },
+        m4: { chunks: [[1, part("{}")]] }
+      },
+      calls
+    )
+  });
+  assert.equal(res.modelId, "m2");
+  assert.deepEqual(calls.map((c) => c.model), ["m1", "m2", "m3"]);
+  assert.ok(logs.some((l) => /m2가 먼저 응답해 m1 요청을 취소/.test(l)));
+  assert.ok(logs.some((l) => /m2가 먼저 응답해 m3 요청을 취소/.test(l)));
+});
+
+test("the insurance model waits while the others run, and starts after the hedge time when all stay silent", async () => {
+  const calls = [];
+  const t0 = Date.now();
+  let m4At = 0;
+  const plan = {
+    m1: { delay: 1, status: 503 }, // 하나가 바로 실패해도 보험은 아직 출발하지 않는다
+    m2: { chunks: [[300, part("{}")]] },
+    m3: { chunks: [[300, part("{}")]] },
+    m4: { chunks: [[5, part("{}")]] }
+  };
+  const fetchImpl = fakeFetch(plan, calls);
+  const res = await raceGemini({
+    ...opts,
+    together: 3,
+    models: ["m1", "m2", "m3", "m4"],
+    fetchImpl: (url, init) => {
+      if (url.includes("m4")) m4At = Date.now() - t0;
+      return fetchImpl(url, init);
+    }
+  });
+  assert.equal(res.modelId, "m4");
+  assert.ok(m4At >= opts.hedgeMs - 5, `보험 모델이 ${m4At}ms에 출발`);
+});
+
+test("when every model sent together fails, the insurance model starts at once", async () => {
+  const calls = [];
+  const t0 = Date.now();
+  const res = await raceGemini({
+    ...opts,
+    hedgeMs: 10000,
+    together: 3,
+    models: ["m1", "m2", "m3", "m4"],
+    fetchImpl: fakeFetch(
+      { m1: { delay: 1, status: 503 }, m2: { delay: 2, status: 503 }, m3: { delay: 3, status: 500 }, m4: { chunks: [[1, part("{}")]] } },
+      calls
+    )
+  });
+  assert.equal(res.modelId, "m4");
+  assert.ok(Date.now() - t0 < 1000);
+});
+
+test("analysis sends hydrogen, 3.8 and 3.6 together and keeps a later insurance model", () => {
+  assert.equal(GEMINI_ANALYSIS_TOGETHER, 3);
+  assert.ok(GEMINI_ANALYSIS_MODELS.length > GEMINI_ANALYSIS_TOGETHER);
 });
 
 test("analysis asks every model for low thinking", () => {

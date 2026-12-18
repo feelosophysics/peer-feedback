@@ -457,12 +457,12 @@ function persistJob() {
   });
 }
 
-// ── 모델 호출 공통: 진행 표시와 취소 ──
+// ── 모델 호출 공통: 진행 표시. 화면에 멈추기 버튼은 두지 않고, 파기할 때만 controller로 멈춘다 ──
 async function runBusy(label, task) {
   if (state.busy) return undefined;
   const controller = new AbortController();
   state.busy = { controller };
-  renderBusy(el, label, { cancellable: true });
+  renderBusy(el, label);
   showError(el, "");
   try {
     return await task(controller.signal);
@@ -790,6 +790,12 @@ async function analyzeAndShow() {
       showResult({ fresh: true });
       tabAlert.notify("done");
     });
+    // 결과 없이 끝났는데(멈춤·다른 작업이 도는 중) 이 대화가 그대로면 '쓰는 중…'에 멈춰 두지 않고 다시 쓰기를 띄운다.
+    if (state.job === job && !job.result) {
+      setAnalysisStep("멈췄어요", "is-failed");
+      showDraftPreview();
+      showProcessActions({ retryAnalysis: true, webLlm: true });
+    }
   } catch (err) {
     noteKeyProblem(err);
     setAnalysisStep("실패", "is-failed");
@@ -1427,7 +1433,6 @@ function bindEvents() {
   });
 
   // 정리 중
-  el.btnCancelBusy.addEventListener("click", () => state.busy?.controller.abort());
   // 다시 시도하면 누르기 전까지 기다린 시간이 전체 시간에 섞인다고 기록에 남긴다.
   const noteRetry = () => addTimingNote(state.job?.timing, "다시 시도 버튼으로 이어서 정리해, 전체 시간에 누르기 전까지 기다린 시간이 들어 있어요.");
   el.btnRetryFailed.addEventListener("click", () => {
