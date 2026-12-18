@@ -393,6 +393,8 @@
       <div class="cam-box">
         <video id="qrKeyVideo" class="qr-key-video" playsinline muted></video>
         <span class="cam-frame" aria-hidden="true"></span>
+        <!-- 확대 안내: 켠 직후 잠깐, 한동안 못 읽으면 다시 잠깐 띄운다(src/qr-key-ui.js). 영상을 계속 가리지 않게 사라진다 -->
+        <p id="qrKeyCamTip" class="cam-tip" aria-live="polite"></p>
       </div>
       <button id="btnQrKeyCancel" class="btn-secondary btn-block" type="button">취소</button>
     </div>
@@ -450,7 +452,7 @@
       </ol>
     </div>
     <p id="carryWhat" class="help-text"></p>
-    <p class="fine">이제 이 QR 하나가 키 QR을 대신해요. 다음에 ‘키 연결 → 카메라 켜기’로 그 사진을 비추면 키와 지시가 함께 들어와요. 링크가 열리지 않으면 이 화면의 QR을 폰으로 찍어 두어도 읽혀요.</p>
+    <p class="fine">이제 이 QR 하나가 키 QR을 대신해요. 다음에 ‘키 연결 → 카메라 켜기’로 그 사진을 비추면 키와 지시가 함께 들어와요. 링크가 열리지 않으면 이 화면의 QR을 폰으로 찍어 두어도 읽혀요. 어느 사진이든 비출 때는 확대해 QR을 크게 보여 주세요.</p>
   </dialog>
 
   <!-- 업데이트 내역: 내용은 src/changelog.js -->

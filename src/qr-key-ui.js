@@ -9,6 +9,13 @@ import { isGeminiBaseUrl } from "./utils.js";
 
 const SCAN_INTERVAL_MS = 250;
 const SCAN_TIMEOUT_MS = 2 * 60 * 1000; // 2분 안에 못 읽으면 카메라를 끈다
+// 카메라 위 확대 안내: 켠 직후 4초 보이고, 8초 동안 못 읽으면 강조해서 6초 더 보인다(영상을 계속 가리지 않게).
+// 사진첩의 QR은 확대해야 읽히는 일이 많았다(2026-12-18 iMac 시험).
+const CAM_TIP_FIRST_MS = 4 * 1000;
+const CAM_TIP_LATE_AT_MS = 8 * 1000;
+const CAM_TIP_LATE_MS = 6 * 1000;
+const CAM_TIP_FIRST = "사진첩의 QR은 손가락으로 확대해 틀에 꽉 차게 보여 주세요.";
+const CAM_TIP_LATE = "잘 안 읽히면 사진을 두 손가락으로 벌려 QR만 화면에 꽉 차게 확대해 보세요.";
 const TICK_MS = 15 * 1000; // 남은 시간 표시·만료 확인 주기
 const ACTIVITY_THROTTLE_MS = 10 * 1000;
 
@@ -59,9 +66,25 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, onCa
     }
   }
 
+  let tipTimers = [];
+  /** 카메라 위 안내를 ms 동안 띄웠다 사라지게 한다. 흐리게 사라지는 동안에는 글을 그대로 둔다. */
+  function flashCamTip(text, ms, late = false) {
+    const tip = el.qrKeyCamTip;
+    tip.textContent = text;
+    tip.classList.toggle("is-late", late);
+    tip.classList.add("is-shown");
+    tipTimers.push(setTimeout(() => tip.classList.remove("is-shown"), ms));
+  }
+  function clearCamTip() {
+    tipTimers.forEach(clearTimeout);
+    tipTimers = [];
+    el.qrKeyCamTip.classList.remove("is-shown", "is-late");
+  }
+
   function stopScan() {
     clearInterval(scanTimer);
     scanTimer = null;
+    clearCamTip();
     if (stream) {
       stream.getTracks().forEach((t) => t.stop());
       stream = null;
@@ -117,6 +140,9 @@ export function createQrKeyController({ el, session, onApply, onEnd, onLog, onCa
     }
     setStatus("QR을 카메라에 비춰 주세요.");
     scanDeadline = Date.now() + SCAN_TIMEOUT_MS;
+    clearCamTip();
+    flashCamTip(CAM_TIP_FIRST, CAM_TIP_FIRST_MS);
+    tipTimers.push(setTimeout(() => flashCamTip(CAM_TIP_LATE, CAM_TIP_LATE_MS, true), CAM_TIP_LATE_AT_MS));
 
     let busy = false;
     scanTimer = setInterval(async () => {
