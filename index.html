@@ -89,10 +89,10 @@
         </div>
         <p id="earlyStatus" class="fine center early-status" aria-live="polite"></p>
       </div>
-      <!-- 키가 없을 때만: Chrome 받아적기 글이 대본이 된다 -->
+      <!-- 녹음 중 받아적는 글: 키가 없으면 Chrome 받아적기가 대본이 되고, 키가 있으면 Gemini 실시간 받아적기(안 되면 Chrome)로 보여 주기만 한다 -->
       <div id="liveBox" class="card live-box hidden">
         <div class="live-head">
-          <span>받아적는 중 (Chrome 음성인식 · 화자 구분 없음)</span>
+          <span id="liveHead">받아적는 중 (Chrome 음성인식 · 화자 구분 없음)</span>
           <span id="speechStatusBadge" class="speech-badge">대기</span>
         </div>
         <div id="liveTranscript" class="live-transcript" aria-live="off"></div>

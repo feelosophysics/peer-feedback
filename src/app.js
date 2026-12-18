@@ -45,6 +45,8 @@ import { CARRY_MAX_CHARS } from "./qr-carry.js";
 import { createPromptEditor } from "./prompt-view.js";
 import { createTabAlert } from "./tab-alert.js";
 import { partialDraftTexts } from "./gemini-race.js";
+import { createLiveTranscriber } from "./live-transcribe.js";
+import { missionVocabulary } from "./provider-transcribe.js";
 import { setupChangelog } from "./changelog-view.js";
 import { renderDraftCriteria, renderReflectionView, renderSegmentList, renderTranscriptView } from "./reflection-view.js";
 import {
@@ -74,6 +76,7 @@ const state = {
   db: null,
   connectionCheck: "", // "" 모름 | fail 키가 틀렸다고 확인됨
   speechLines: [], // 녹음 중 Chrome 받아적기가 확정한 줄(화자 표시 없음). 키가 없을 때만 쓴다.
+  previewOnly: false, // 키가 있는 녹음: 녹음 중 글자는 미리 보기일 뿐 대본에 쓰지 않는다(대본은 transcribe-1)
   // 이번 대화의 정리 작업. 새로고침해도 이어 가도록 localStorage에 남긴다.
   // { id, recId, startedAt, durationSec, missionId, speechText, segments: [조각 결과], result, recording, interrupted }
   // recording: 녹음 중에 만든 작업(녹음을 끝내면 false). interrupted: 녹음 중 탭이 닫혀 녹음이 중간에 끊김.
@@ -213,8 +216,10 @@ const recorder = createRecorder({
     el.timerDisplay.textContent = formatDuration(sec);
   },
   onLine: (txt) => {
-    state.speechLines.push(txt);
     appendLiveLine(el, txt);
+    // 키가 있으면 Chrome 받아적기는 실시간 받아적기가 안 될 때의 미리 보기 보험이라 대본으로 남기지 않는다.
+    if (state.previewOnly) return;
+    state.speechLines.push(txt);
     // 탭이 닫혀도 남도록 받아적는 대로 저장한다.
     if (state.job?.recording) {
       state.job.speechText = state.speechLines.join("\n");
@@ -227,6 +232,33 @@ const recorder = createRecorder({
   onSpeechStatus: (mode, text) => setSpeechBadge(el, mode, text),
   onSegmentComplete: (seg) => transcribeEarly(seg)
 });
+
+// 키가 있을 때 녹음 중 미리 보기: Gemini 실시간 받아적기. 안 되면 Chrome 받아적기를 대신 켠다(둘 다 보여 주기만).
+const live = createLiveTranscriber({
+  getApiKey: () => qrKey.useKey(),
+  getVocabulary: () => missionVocabulary(jobMission()),
+  onFinal: (txt) => appendLiveLine(el, txt),
+  onInterim: (txt) => {
+    el.speechInterimLine.textContent = txt ? `인식 중: ${txt}` : "";
+  },
+  onStatus: (mode, text) => setSpeechBadge(el, mode, text),
+  onLog: (msg, level) => log(msg, level),
+  onFail: () => {
+    if (!recorder.isActive()) return;
+    setLiveHead("chrome");
+    log("녹음 중 미리 보기를 Chrome 음성인식으로 바꿨어요. 대본은 녹음 뒤 그대로 Gemini로 받아적어요.", "info");
+    recorder.enableSpeech();
+  }
+});
+
+/** 녹음 화면 받아적기 상자의 제목: 키 없이(대본), 실시간 미리 보기, Chrome 미리 보기(보험) */
+function setLiveHead(kind) {
+  el.liveHead.textContent = {
+    speech: "받아적는 중 (Chrome 음성인식 · 화자 구분 없음)",
+    live: "미리 보기 (Gemini 실시간 · 대본은 녹음 뒤 말한 사람을 나눠 다시 받아적어요)",
+    chrome: "미리 보기 (Chrome 음성인식 · 대본은 녹음 뒤 말한 사람을 나눠 다시 받아적어요)"
+  }[kind];
+}
 
 function isWorking() {
   return recorder.isActive() || Boolean(state.busy);
@@ -247,8 +279,9 @@ async function startRecording() {
     await discardConversation();
   }
   resetSession();
-  const speech = !hasKey();
-  el.liveBox.classList.toggle("hidden", !speech);
+  state.previewOnly = hasKey();
+  setLiveHead(state.previewOnly ? "live" : "speech");
+  el.liveBox.classList.remove("hidden");
   try {
     await recorder.start();
   } catch (err) {
@@ -263,6 +296,7 @@ async function startRecording() {
   state.job.timing = createTiming({ origin: null, originLabel: "녹음 끝" });
   state.early = { jobId: state.job.id, controller: new AbortController(), accepting: true, results: new Map() };
   setMissionLocked(true);
+  if (state.previewOnly) live.start(recorder.stream());
   renderEarlyStatus();
   el.timerDisplay.textContent = formatDuration(0);
   el.btnPauseRec.textContent = "일시정지";
@@ -274,10 +308,12 @@ async function startRecording() {
 function togglePause() {
   if (recorder.status() === "recording") {
     recorder.pause();
+    live.pause();
     el.btnPauseRec.textContent = "이어서 녹음";
     updateStatusBadge(el, "paused", "일시정지");
   } else if (recorder.status() === "paused") {
     recorder.resume();
+    live.resume();
     el.btnPauseRec.textContent = "일시정지";
     updateStatusBadge(el, "recording", "녹음 중");
   }
@@ -288,6 +324,7 @@ async function stopRecording() {
   // 이제부터 미리 받아적은 결과는 녹음 뒤 받아적기가 넘겨받는다(같은 조각을 두 번 보내지 않게).
   if (state.early) state.early.accepting = false;
   try {
+    live.stop();
     const rec = await recorder.stop();
     // 작업에 미션을 고정해 두었으므로 녹음이 끝나면 바로 풀어 준다.
     setMissionLocked(false);
@@ -1303,6 +1340,7 @@ async function discardConversation() {
   showError(el, "");
   state.busy?.controller.abort();
   stopEarly();
+  live.stop();
   if (recorder.isActive()) await recorder.stop();
   setMissionLocked(false);
   resetSession();

@@ -1,6 +1,6 @@
 // 녹음기: 마이크 하나를 열어
 // - 녹음을 약 13분 30초마다 새 파일(조각)로 나눠 저장하고(보관함). 다음 조각은 30초 일찍 시작해 경계를 두 파일이 함께 담는다.
-// - 원하면 Chrome 받아적기(Web Speech)를 함께 돌리고,
+// - 원하면 Chrome 받아적기(Web Speech)를 함께 돌리고(녹음 중에 enableSpeech로 켤 수도 있다),
 // - 일시정지를 뺀 경과 시간·화면 꺼짐 방지·파형을 맡는다.
 // - 녹음 중에 조각 하나가 닫히면 그 조각 파일을 onSegmentComplete로 넘겨 미리 받아적을 수 있게 한다.
 import { CHUNK_TIMESLICE_MS, SEGMENT_OVERLAP_SECONDS, SEGMENT_SECONDS } from "./constants.js";
@@ -247,6 +247,17 @@ export function createRecorder({
       : null;
   }
 
+  /** 녹음 중에 Chrome 받아적기를 켠다(실시간 받아적기가 안 될 때의 보험). 일시정지 중이면 이어서 녹음할 때 켜진다. */
+  function enableSpeech() {
+    if (status === "idle" || speechOn) return;
+    speechOn = true;
+    speech.reset();
+    if (status === "recording") {
+      speech.setActive(true);
+      speech.start();
+    }
+  }
+
   // 녹음 중 탭이 다시 보이면 꺼진 화면 꺼짐 방지를 다시 건다.
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && status === "recording") requestWakeLock();
@@ -257,6 +268,9 @@ export function createRecorder({
     pause,
     resume,
     stop,
+    enableSpeech,
+    /** 녹음 중인 마이크 스트림(실시간 받아적기가 같은 마이크를 쓴다) */
+    stream: () => stream,
     status: () => status,
     isActive: () => status !== "idle",
     elapsed: () => elapsedSec,
