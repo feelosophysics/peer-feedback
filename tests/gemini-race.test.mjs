@@ -248,6 +248,42 @@ test("firstToFinish keeps every model running and uses the first one to finish, 
   assert.equal(partialDraftTexts(partials.at(-1))[0], "빠름");
 });
 
+test("the log shows every model that starts, and models still running when one finishes are timed as stopped", async () => {
+  const logs = [];
+  const timings = [];
+  const res = await raceGemini({
+    ...opts,
+    together: 3,
+    firstToFinish: true,
+    models: ["m1", "m2", "m3", "m4"],
+    onLog: (m) => logs.push(m),
+    onTiming: (e) => timings.push(e),
+    fetchImpl: fakeFetch(
+      {
+        m1: { chunks: [[300, part("{}")]] },
+        m2: { delay: 1, status: 503 },
+        m3: { chunks: [[300, part("{}")]] },
+        m4: { chunks: [[1, part("{}")]] }
+      },
+      []
+    )
+  });
+  assert.equal(res.modelId, "m4");
+  assert.ok(logs.some((l) => l === "m1, m2, m3에 함께 보냅니다."));
+  assert.ok(logs.some((l) => /m4에도 함께 보냅니다/.test(l)));
+  const stopped = timings.filter((e) => e.cancelled).map((e) => e.model).sort();
+  assert.deepEqual(stopped, ["m1", "m3"]);
+  assert.ok(timings.some((e) => e.model === "m2" && e.ok === false && !e.cancelled));
+});
+
+test("models skipped for the day are named in the log", async () => {
+  const logs = [];
+  const skipMemory = { filter: (ms) => ms.filter((m) => m !== "m1"), remember: () => null };
+  await raceGemini({ ...opts, together: 2, models: ["m1", "m2"], skipMemory, onLog: (m) => logs.push(m), fetchImpl: fakeFetch({ m2: { chunks: [[1, part("{}")]] } }, []) });
+  assert.ok(logs.some((l) => /^m1: 오늘 한도를 다 썼거나/.test(l)));
+  assert.ok(logs.some((l) => l === "m2에 보냅니다."));
+});
+
 test("firstToFinish moves the preview to another model when the previewing one fails", async () => {
   const partials = [];
   const res = await raceGemini({

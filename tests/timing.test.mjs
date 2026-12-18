@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { addTimingNote, createTiming, formatMs, markPhase, summarizeTiming, timingHeadline, timingToText, usageOfGenerate } from "../src/timing.js";
+import { addTimingNote, callResult, createTiming, formatMs, markPhase, summarizeTiming, timingHeadline, timingToText, usageOfGenerate } from "../src/timing.js";
 import { callGeminiWithFallback } from "../src/provider-gemini.js";
 
 function jsonResponse(status, obj) {
@@ -99,4 +99,18 @@ test("callGeminiWithFallback reports server time, retry waits, pacer waits and t
   );
   assert.equal(events[2].ms, 5000);
   assert.deepEqual(events.at(-1).tokens, { input: 7, output: 3, thoughts: 11 });
+});
+
+test("a call stopped because another model finished first is listed but not counted as time or fallback", () => {
+  const timing = createTiming({ origin: 0 });
+  timing.events.push(
+    { phase: "analysis", kind: "server", model: "a", ms: 2500, ok: false, status: 503 },
+    { phase: "analysis", kind: "server", model: "c", ms: 3200, ok: true },
+    { phase: "analysis", kind: "server", model: "b", ms: 33000, ok: false, cancelled: true, status: "멈춤" }
+  );
+  const s = summarizeTiming(timing);
+  assert.equal(s.byKind.analysis.server, 5700);
+  assert.equal(s.fallbacks.analysis, 1);
+  assert.deepEqual(s.analysisCalls.map(callResult), ["실패(503)", "성공", "멈춤(다른 모델이 먼저 끝남)"]);
+  assert.match(timingToText(s), /b · 33초 · 멈춤\(다른 모델이 먼저 끝남\)/);
 });

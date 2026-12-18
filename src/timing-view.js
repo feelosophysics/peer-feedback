@@ -1,5 +1,5 @@
 // '처리에 걸린 시간' 카드 그리기. 계산은 timing.js가 하고 여기서는 표로 보여 주기만 한다.
-import { TIMING_KINDS, formatMs, formatTokens, timingHeadline } from "./timing.js";
+import { TIMING_KINDS, callResult, formatMs, formatTokens, timingHeadline } from "./timing.js";
 
 function makeEl(tag, className, text) {
   const node = document.createElement(tag);
@@ -54,7 +54,7 @@ export function renderTimingCard({ headlineEl, body, summary }) {
     body.appendChild(
       table(
         ["모델", "걸린 시간", "결과", "토큰"],
-        summary.analysisCalls.map((c) => [c.model, formatMs(c.ms), c.ok ? "성공" : `실패(${c.status || "오류"})`, formatTokens(c.tokens)])
+        summary.analysisCalls.map((c) => [c.model, formatMs(c.ms), callResult(c), formatTokens(c.tokens)])
       )
     );
     body.appendChild(makeEl("p", "help-text", "생각 토큰이 출력 토큰보다 훨씬 많으면, 모델이 답을 쓰기 전에 생각하느라 오래 걸린 거예요."));

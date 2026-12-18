@@ -1,7 +1,8 @@
 // 처리에 걸린 시간 기록: 녹음을 끝낸 뒤(또는 정리를 시작한 뒤) 초안이 나오기까지 어느 구간이 왜 오래 걸렸는지 가른다.
 // 모델 호출 함수들이 onTiming(사건)으로 알리고, 여기서는 모은 사건을 요약·글로 바꾸기만 한다(화면 그리기는 timing-view.js).
 //
-// 사건(event) 형식: { phase, segment?, kind, model?, ms, ok?, status?, tokens? }
+// 사건(event) 형식: { phase, segment?, kind, model?, ms, ok?, cancelled?, status?, tokens? }
+// - cancelled: 함께 보낸 모델 중 다른 모델이 먼저 끝나 멈춘 호출. 표에는 보이되 합계·대체 횟수에는 넣지 않는다.
 // - phase: "early"(녹음 중 미리 받아적기) | "transcribe"(정리 중 받아적기) | "analysis"(초안·분석)
 // - kind: "server"(요청을 보내고 응답이 올 때까지) | "retryWait"(붐빔·분당 한도로 다시 보내기 전 기다림)
 //         | "pacerWait"(분당 한도를 넘지 않게 호출 사이를 띄움) | "upload"(Files API 업로드와 처리 확인)
@@ -77,14 +78,14 @@ export function formatMs(ms) {
 
 function sumByKind(events) {
   const out = Object.fromEntries(TIMING_KINDS.map((k) => [k.key, 0]));
-  for (const e of events) if (e.kind in out && Number.isFinite(e.ms)) out[e.kind] += e.ms;
+  for (const e of events) if (e.kind in out && !e.cancelled && Number.isFinite(e.ms)) out[e.kind] += e.ms;
   return out;
 }
 
 /** 시도한 모델 순서(같은 모델이 이어지면 한 번만) */
 function modelsTried(events) {
   const out = [];
-  for (const e of events) if (e.kind === "server" && e.model && out.at(-1) !== e.model) out.push(e.model);
+  for (const e of events) if (e.kind === "server" && !e.cancelled && e.model && out.at(-1) !== e.model) out.push(e.model);
   return out;
 }
 
@@ -122,7 +123,7 @@ export function summarizeTiming(timing) {
 
   const analysisCalls = phaseEvents("analysis")
     .filter((e) => e.kind === "server")
-    .map((e) => ({ model: e.model, ms: e.ms, ok: e.ok !== false, status: e.status ?? "", tokens: e.tokens || null }));
+    .map((e) => ({ model: e.model, ms: e.ms, ok: e.ok !== false, cancelled: Boolean(e.cancelled), status: e.status ?? "", tokens: e.tokens || null }));
 
   const segIndexes = [...new Set(events.filter((e) => e.phase === "transcribe" || e.phase === "early").map((e) => e.segment))]
     .filter((s) => Number.isFinite(s))
@@ -164,6 +165,13 @@ export function timingHeadline(summary) {
   return parts.join(" · ");
 }
 
+/** 초안·분석 호출 한 건의 결과 글. 다른 모델이 먼저 끝나 멈춘 호출은 실패와 구분한다. */
+export function callResult(c) {
+  if (c.ok) return "성공";
+  if (c.cancelled) return "멈춤(다른 모델이 먼저 끝남)";
+  return `실패(${c.status || "오류"})`;
+}
+
 function tokensText(t) {
   if (!t) return "-";
   const parts = [];
@@ -193,7 +201,7 @@ export function timingToText(summary) {
   if (summary.analysisCalls.length) {
     lines.push("", "[초안·분석 호출]");
     summary.analysisCalls.forEach((c, i) => {
-      lines.push(`${i + 1}. ${c.model} · ${formatMs(c.ms)} · ${c.ok ? "성공" : `실패(${c.status || "오류"})`} · 토큰 ${tokensText(c.tokens)}`);
+      lines.push(`${i + 1}. ${c.model} · ${formatMs(c.ms)} · ${callResult(c)} · 토큰 ${tokensText(c.tokens)}`);
     });
   }
   if (summary.segments.length) {

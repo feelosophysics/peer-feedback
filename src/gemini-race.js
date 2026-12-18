@@ -139,6 +139,7 @@ export async function raceGemini({
   if (!apiKey) throw new Error("Gemini 키를 먼저 넣어 주세요.");
   const usable = skipMemory ? skipMemory.filter(models) : [...models];
   let errors = models.filter((m) => !usable.includes(m)).map((m) => `${m}: 오늘 한도를 다 썼거나 쓸 수 없는 모델 (건너뜀)`);
+  for (const m of models) if (!usable.includes(m)) onLog?.(`${m}: 오늘 한도를 다 썼거나 쓸 수 없는 모델이라 보내지 않습니다.`, "warn");
   if (usable.length === 0) throw Object.assign(new Error(`쓸 수 있는 모델이 없어요.\n- ${errors.join("\n- ")}`), { allModelsFailed: true });
 
   return await new Promise((resolve, reject) => {
@@ -189,6 +190,9 @@ export async function raceGemini({
 
     // 앞쪽 together개를 한꺼번에 띄우고, 마지막 하나는 launchNext로 띄워 그 뒤 모델의 대기 시간을 건다.
     function launchTogether() {
+      // 출발을 로그에 남긴다: 함께 보낸 모델 중 먼저 끝난 하나만 결과에 보여서, 나머지가 출발했는지 알 수 없었다.
+      const starting = queue.slice(0, Math.max(1, Math.min(together, queue.length)));
+      if (starting.length) onLog?.(`${starting.join(", ")}에 ${starting.length > 1 ? "함께 " : ""}보냅니다.`, "info");
       for (let i = 1; i < together && queue.length > 1; i += 1) startLane(queue.shift());
       launchNext();
     }
@@ -280,6 +284,8 @@ export async function raceGemini({
           onTiming?.({ kind: "server", model, ms: now() - lane.startedAt, ok: true, tokens: res.usage });
           if (res.finishReason === "MAX_TOKENS") onLog?.(`${model}: 응답이 길이 한도에서 잘렸습니다.`, "warn");
           onModelUsed?.(model);
+          // 아직 달리던 모델은 여기서 멈춘다. 시간표에도 '멈춤'으로 남겨 출발했던 모델이 모두 보이게 한다.
+          for (const [other, l] of lanes) onTiming?.({ kind: "server", model: other, ms: now() - l.startedAt, ok: false, cancelled: true, status: "멈춤" });
           if (firstToFinish && lanes.size) onLog?.(`${model}가 먼저 다 써서 나머지 요청(${[...lanes.keys()].join(", ")})을 멈춥니다.`, "info");
           finish(resolve, { modelId: model, text: res.text, finishReason: res.finishReason });
         },
