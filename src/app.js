@@ -1395,6 +1395,11 @@ function bindEvents() {
     if (e.target === el.wayDialog) el.wayDialog.close();
   });
   setupChangelog(el);
+  // 의견 보내기: 읽기만 하는 창이라 바깥을 눌러도 닫는다.
+  el.btnFeedback.addEventListener("click", () => el.feedbackDialog.showModal());
+  el.feedbackDialog.addEventListener("click", (e) => {
+    if (e.target === el.feedbackDialog) el.feedbackDialog.close();
+  });
 
   // 녹음 중: 끝내기는 확인을 받는다(끝내면 이어 녹음할 수 없고 바로 정리가 시작된다).
   el.btnPauseRec.addEventListener("click", togglePause);

@@ -32,7 +32,10 @@
 
 ## 의견 남기기
 
-- **아이디어·불편한 점·버그:** [Issues](https://github.com/feelosophysics/peer-feedback/issues)에 글로 남겨 주세요. GitHub 계정만 있으면 됩니다.
+앱 위쪽 `의견 보내기`에서도 같은 안내를 볼 수 있습니다.
+
+- **가장 간단하게:** 개선 의견은 Discord DM으로 보내 주세요.
+- **GitHub 계정이 있다면:** [Issues](https://github.com/feelosophysics/peer-feedback/issues)에 글로 남겨 주세요.
 - **직접 고쳐 봤다면:** 저장소를 fork해 고친 뒤 Pull Request를 보내 주세요.
 
 <details>

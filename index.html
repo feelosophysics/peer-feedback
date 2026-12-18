@@ -12,6 +12,7 @@
     <header class="topbar">
       <button id="btnHome" class="topbar-title" type="button" title="처음 화면으로">동료평가 피드백</button>
       <div class="topbar-right">
+        <button id="btnFeedback" class="memo-btn" type="button" aria-haspopup="dialog">의견 보내기</button>
         <button id="btnMemo" class="memo-btn" type="button" aria-expanded="false" aria-controls="memoPanel" title="메모장 여닫기">메모</button>
         <button id="connectionChip" class="conn-chip" type="button" title="Gemini API 키 연결 열기">Gemini API 키 없음 · 연결하기</button>
       </div>
@@ -255,7 +256,7 @@
         <button id="btnPurgeResult" class="btn-danger btn-block" type="button">모두 지우기</button>
       </section>
 
-      <button id="btnNewSession" class="btn-ghost btn-block" type="button">새 대화 녹음하기</button>
+      <button id="btnNewSession" class="btn-surface btn-block" type="button">새 대화 녹음하기</button>
     </main>
 
     <footer class="app-footer">
@@ -456,6 +457,34 @@
     </form>
     <h2 id="changelogTitle" class="sheet-title">업데이트 내역</h2>
     <div id="changelogList" class="changelog-list" tabindex="0" role="region" aria-labelledby="changelogTitle"></div>
+  </dialog>
+
+  <!-- 의견 보내기: 쓰는 사람은 같은 과정 사람들이라 Discord DM을 먼저, GitHub는 계정 있는 사람용 -->
+  <dialog id="feedbackDialog" class="sheet-dialog" aria-labelledby="feedbackTitle">
+    <form method="dialog" class="sheet-close">
+      <button class="icon-btn" type="submit" aria-label="닫기">✕</button>
+    </form>
+    <h2 id="feedbackTitle" class="sheet-title">의견 보내기</h2>
+    <div class="fb-main">
+      <span class="fb-main-icon" aria-hidden="true">💬</span>
+      <p>개선 의견은 Discord DM으로 보내 주세요.</p>
+    </div>
+    <p class="fb-sub-title">GitHub를 쓴다면</p>
+    <ul class="fb-links">
+      <li>
+        <a href="https://github.com/feelosophysics/peer-feedback/issues" target="_blank" rel="noopener">
+          <span><b>Issues에 글 남기기</b><small>버그나 아이디어를 공개 글로 남겨요.</small></span>
+          <span class="fb-arrow" aria-hidden="true">↗</span>
+        </a>
+      </li>
+      <li>
+        <a href="https://github.com/feelosophysics/peer-feedback" target="_blank" rel="noopener">
+          <span><b>코드로 함께 고치기</b><small>저장소를 fork해 고친 뒤 Pull Request를 보내 주세요.</small></span>
+          <span class="fb-arrow" aria-hidden="true">↗</span>
+        </a>
+      </li>
+    </ul>
+    <p class="fine">여러 사람이 쓰는 PC라면, GitHub에 로그인한 뒤 꼭 로그아웃해 주세요.</p>
   </dialog>
 
   <!-- 녹음 끝내기 확인: 실수로 끝내면 되돌릴 수 없고, 곧장 정리(모델 호출)가 시작된다 -->

@@ -5,6 +5,13 @@ export const CHANGE_KINDS = { new: "새 기능", fast: "더 빠르게", better: 
 
 export const RELEASES = [
   {
+    at: "2026-12-18T10:15:00+09:00",
+    changes: [
+      { kind: "new", title: "의견을 보낼 곳이 생겼어요", desc: "위쪽 ‘의견 보내기’를 누르면 Discord DM으로 보내는 법과 GitHub에 남기거나 코드로 함께 고치는 법을 볼 수 있어요." },
+      { kind: "better", title: "‘새 대화 녹음하기’가 버튼으로 잘 보여요", desc: "결과 화면 맨 아래 버튼에 흰 바탕을 넣었어요." }
+    ]
+  },
+  {
     at: "2026-12-18T09:40:00+09:00",
     changes: [
       { kind: "better", title: "첫 화면이 단순해졌어요", desc: "미션을 고르고 빨간 녹음 버튼을 누르면 돼요. ‘AI에게 보내는 지시’는 녹음이 끝난 뒤 정리하는 화면과 결과 화면에서 고쳐요." },
