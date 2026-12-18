@@ -270,7 +270,8 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
 .role-strip-text { flex: 1; min-width: 0; }
 .role-strip-text p { margin: 0; }
 .role-summary { font-size: 15px; font-weight: 700; }
-.role-evidence { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.role-evidence { margin-top: 4px; }
+.role-evidence p + p { margin-top: 1px; }
 .role-strip .btn-sm { flex: none; }
 .reflection-body { display: flex; flex-direction: column; }
 .purge-card { margin-top: 28px; border: 1.5px solid #ffd6d9; }

@@ -897,8 +897,16 @@ function renderRoleLabels() {
   el.draftTitleB.textContent = `${roleOf(b.from)} → ${roleOf(b.to)} (${b.from} → ${b.to})`;
   const roles = state.view.roles;
   el.roleSummary.textContent = [a.from, b.from].map((label) => `${label} ${roles[label]?.role || "역할 모름"}`).join(" · ");
-  const quotes = [a.from, b.from].filter((label) => roles[label]?.quote).map((label) => `${label} “${roles[label].quote}”`);
-  el.roleEvidence.textContent = quotes.length ? `근거: ${quotes.join(" · ")}` : "";
+  // 근거는 사람마다 한 줄씩, 자르지 않고 보여 준다(좁은 창에서는 줄이 넘어감)
+  el.roleEvidence.replaceChildren(
+    ...[a.from, b.from]
+      .filter((label) => roles[label]?.quote)
+      .map((label) => {
+        const p = document.createElement("p");
+        p.textContent = `${label} 근거: “${roles[label].quote}”`;
+        return p;
+      })
+  );
 }
 
 function renderReflection() {
