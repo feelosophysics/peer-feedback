@@ -54,14 +54,14 @@ test("the default rules keep the fact rule and drop the lists of banned phrases"
 });
 
 test("with no edits every builder sends the default text unchanged", () => {
-  // 2026-12-18에 말투를 한 문장으로 줄이고 감상·한 줄 규칙을 뺀 뒤의 출력에서 뜬 해시다. 지시문을 일부러 바꿨다면 이 값을 새로 떠서 고친다.
+  // 2026-12-18에 [상황]을 '소프트웨어/AI 학습 과정'으로 고친 뒤의 출력에서 뜬 해시다. 지시문을 일부러 바꿨다면 이 값을 새로 떠서 고친다.
   const before = {
-    fullDefault: "93d95ea5ff37bef1",
-    fullAll: "447f72eb4f393a43",
-    refineRequest: "117c923e02836d1b",
-    refinePlain: "b33f46755b1880c7",
-    web: "9a487aa307540bd4",
-    webPlain: "b13c99d044cee3b4"
+    fullDefault: "cb2ba811a2c2decc",
+    fullAll: "041a7d14aa94631e",
+    refineRequest: "c985c2bf13af25de",
+    refinePlain: "008c4e71af01cfd0",
+    web: "7c72b8d1649cfaf4",
+    webPlain: "e0d13776ff40a39d"
   };
   const now = {
     fullDefault: buildFullAnalysisPrompt({ numberedTranscript: transcript }).system,
