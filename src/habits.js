@@ -1,6 +1,6 @@
-// 대화 돌아보기 지표. 듣는 사람이 덜 애쓰게 말했는지를 몇 갈래로 본다.
-// - 시간 지표(말한 시간, 긴 혼자 말하기, 말 빠르기)는 받아적기 전용 모델의 시각으로 브라우저가 계산한다.
-// - 모델은 질문·헷갈림·되말하기·지시어·용어·피드백처럼 판단이 필요한 줄만 표시하고, 세는 일은 여기서 한다.
+// 대화 돌아보기 지표. 두 사람이 서로 알아듣기 쉽게 말했는지를 나란히 본다.
+// - 시간 지표(말한 몫, 긴 차례, 말 빠르기)와 대화 흐름의 길이, 미션 용어 등장은 브라우저가 계산한다.
+// - 모델은 대화 흐름 구간·질문·되물음·피드백·개념 설명처럼 판단이 필요한 줄만 표시하고, 세는 일은 여기서 한다.
 // - 판정 기준 숫자를 박아 두지 않는다: 일어났는지만 보거나, 이 대화 안에서 비교한다.
 // 모두 순수 함수라 DOM 없이 테스트할 수 있다.
 import { TRANSCRIBE_MODEL } from "./constants.js";
@@ -169,75 +169,107 @@ function normalizeQuoted(list, lines, speakerOf, { requireSpeaker = true } = {})
   return out.sort((a, b) => a.line - b.line);
 }
 
-/** 질문 뒤 같은 차례에서 말을 더 이었는가: 질문이 끝난 문장 뒤에 그 사람의 말이 더 남아 있으면 이었다고 본다. */
-export function keptTalkingAfter(text, quote) {
-  const flat = String(text || "");
-  const q = stripQuotes(quote);
-  let idx = flat.indexOf(q);
-  let end;
-  if (idx >= 0) end = idx + q.length;
-  else {
-    // 띄어쓰기가 달라도 찾는다.
-    const sq = squash(q);
-    const map = [];
-    let s = "";
-    for (let i = 0; i < flat.length; i++) if (!/\s/.test(flat[i])) {
-      map.push(i);
-      s += flat[i];
-    }
-    idx = s.indexOf(sq);
-    if (idx < 0) return false;
-    end = map[idx + sq.length - 1] + 1;
-  }
-  const rest = flat.slice(end);
-  const stop = rest.search(/[?？.!。]/);
-  const after = stop >= 0 ? rest.slice(stop + 1) : "";
-  return /[가-힣A-Za-z0-9]/.test(after);
+// ── 대화 흐름(모델이 고른 구간 시작 줄 → 브라우저가 길이를 잰다) ──
+
+export const FLOW_KINDS = ["미션", "칭찬·비판", "스몰톡"];
+
+function flowKind(v) {
+  const t = String(v || "").replace(/\s+/g, "");
+  if (/칭찬|비판|피드백|조언/.test(t)) return "칭찬·비판";
+  if (/스몰|잡담|여담|인사|진행/.test(t)) return "스몰톡";
+  if (/미션/.test(t)) return "미션";
+  return "";
 }
 
-/** 꼬리질문 사슬: 질문마다 이어 받은 앞 질문 줄(followUpOf)을 따라가 가장 긴 사슬을 찾는다. */
-export function longestChain(questions) {
-  const byLine = new Map(questions.map((q) => [q.line, q]));
-  const memo = new Map();
-  const depth = (q, seen = new Set()) => {
-    if (memo.has(q.line)) return memo.get(q.line);
-    const prev = Number.isInteger(q.followUpOf) && q.followUpOf < q.line ? byLine.get(q.followUpOf) : null;
-    const chain = prev && !seen.has(prev.line) ? [...depth(prev, new Set([...seen, q.line])), q] : [q];
-    memo.set(q.line, chain);
-    return chain;
-  };
-  let best = [];
-  for (const q of questions) {
-    const c = depth(q);
-    if (c.length > best.length) best = c;
+/**
+ * 구간 시작 줄과 종류로 이어진 구간을 만든다. 같은 종류가 이어지면 합친다.
+ * 길이는 모든 줄의 시각을 믿을 수 있으면 "구간 시작 ~ 다음 구간 시작"(쉼 포함), 아니면 글자 수 비율로 잰다.
+ * 돌려줌: { basis: "time" | "chars", total, segments: [{ kind, fromLine, toLine, size, startSec }] } · 구간이 없으면 segments 빈 배열
+ */
+export function buildFlow(rawFlow, entries = [], sections = []) {
+  const n = entries.length;
+  const starts = [];
+  for (const item of Array.isArray(rawFlow) ? rawFlow : []) {
+    const line = toInt(item?.line);
+    const kind = flowKind(item?.kind);
+    if (line === null || line < 1 || line > n || !kind) continue;
+    starts.push({ line, kind });
   }
-  return best;
+  starts.sort((a, b) => a.line - b.line);
+  if (!starts.length) return { basis: "chars", total: 0, segments: [] };
+  starts[0] = { ...starts[0], line: 1 };
+  const merged = [];
+  for (const st of starts) {
+    const last = merged[merged.length - 1];
+    if (last && last.line === st.line) last.kind = st.kind;
+    else if (!last || last.kind !== st.kind) merged.push({ ...st });
+  }
+  // 같은 줄에서 종류만 바뀌어 이웃과 같아졌으면 한 번 더 합친다.
+  const segsRaw = merged.filter((st, i) => i === 0 || st.kind !== merged[i - 1].kind);
+  const segs = segsRaw.map((st, i) => ({ kind: st.kind, fromLine: st.line, toLine: (segsRaw[i + 1]?.line ?? n + 1) - 1 }));
+  const allTimed = n > 0 && entries.every((e) => timedEntry(e, sections));
+  if (allTimed) {
+    const t0 = entries[0].start;
+    const endAll = Math.max(...entries.map((e) => e.end));
+    const out = segs.map((g, i) => {
+      const startSec = entries[g.fromLine - 1].start;
+      const next = segs[i + 1] ? entries[segs[i + 1].fromLine - 1].start : endAll;
+      return { ...g, startSec: startSec - t0, size: Math.max(0, next - startSec) };
+    });
+    return { basis: "time", total: endAll - t0, segments: out };
+  }
+  const chars = (g) => entries.slice(g.fromLine - 1, g.toLine).reduce((a, e) => a + squash(e.text).length, 0);
+  const out = segs.map((g) => ({ ...g, startSec: null, size: chars(g) }));
+  return { basis: "chars", total: out.reduce((a, g) => a + g.size, 0), segments: out };
 }
 
-/** 용어: 같은 대상을 두 사람이 어떻게 불렀는지. 이름이 그 줄에 실제로 있는 것만 남긴다. */
-export function normalizeTerms(rawTerms, lines, speakerOf) {
+// ── 미션 용어(브라우저가 대본에서 찾는다. 설명했는지만 모델이 고른다) ──
+
+const ASCII_ONLY = /^[ -~]+$/;
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** 용어가 이 글에 나오는가. 영문·숫자 용어는 단어 경계를 지킨다("JS"가 "JSON"에 걸리지 않게). */
+function hasTerm(text, term) {
+  const t = String(term || "").trim();
+  if (!t) return false;
+  if (ASCII_ONLY.test(t)) {
+    const body = escapeRe(t).replace(/\s+/g, "\\s*");
+    return new RegExp(`(^|[^A-Za-z0-9_])${body}(?=$|[^A-Za-z0-9_])`, "i").test(String(text || ""));
+  }
+  return squash(text).includes(squash(t));
+}
+
+/** 미션 용어 목록에서 이름(또는 다른 표기)이 맞는 용어의 대표 표기. 없으면 null */
+function missionTermOf(name, mission) {
+  const want = squash(name).toLowerCase();
+  if (!want || !mission?.terms) return null;
+  return mission.terms.find((t) => [t.term, ...(t.variants || [])].some((v) => squash(v).toLowerCase() === want))?.term || null;
+}
+
+/**
+ * 대화에 나온 미션 용어와 그 용어를 설명한 사람.
+ * - 나왔는지는 용어의 대표 표기로만 찾는다: 다른 표기("메인", "루트" 등)는 일상어와 겹쳐 잘못 걸리기 쉽다.
+ *   받아적기가 표기를 목록에 맞추므로 대표 표기로 충분하다.
+ * - 모델이 설명했다고 고른 용어는 대표 표기가 대본에 없어도 나온 것으로 본다.
+ * 돌려줌: [{ term, firstLine, explainedBy: [화자…] }] (처음 나온 순서)
+ */
+export function missionTermsInTalk(mission, entries = [], explanations = []) {
+  if (!mission?.terms?.length) return [];
   const out = [];
-  for (const t of Array.isArray(rawTerms) ? rawTerms : []) {
-    const names = [];
-    for (const n of Array.isArray(t?.names) ? t.names : []) {
-      const line = locateQuote(n?.name, lines, toInt(n?.line));
-      const speaker = line ? speakerOf(line) : "";
-      if (!line || !speaker || names.some((x) => x.speaker === speaker && squash(x.name) === squash(n.name))) continue;
-      names.push({ speaker, name: stripQuotes(n.name), line });
-    }
-    const speakers = [...new Set(names.map((n) => n.speaker))];
-    if (speakers.length < 2) continue;
-    const sharedFrom = toInt(t?.sharedFrom);
-    out.push({ target: String(t?.target || "").trim(), names, shared: sharedFrom !== null, sharedFrom });
+  for (const t of mission.terms) {
+    const mine = explanations.filter((x) => x.term === t.term);
+    const idx = entries.findIndex((e) => hasTerm(e.text, t.term));
+    const firstLine = idx >= 0 ? idx + 1 : mine.length ? Math.min(...mine.map((x) => x.line)) : null;
+    if (firstLine !== null) out.push({ term: t.term, firstLine, explainedBy: [...new Set(mine.map((x) => x.speaker))] });
   }
-  return out;
+  return out.sort((a, b) => a.firstLine - b.firstLine);
 }
 
 /**
  * 모델 응답과 대본으로 돌아보기 분석을 만든다.
- * entries: 대본 줄, sections: 받아적기 구간, raw: 모델 응답
+ * entries: 대본 줄, raw: 모델 응답, sections: 받아적기 구간, mission: 고른 미션(없으면 null)
  */
-export function buildAnalysis(entries, raw = {}, sections = []) {
+export function buildAnalysis(entries, raw = {}, sections = [], mission = null) {
   const lineSpeakers = parseLineSpeakers(raw.lines, entries.length);
   const withSpeakers = entries.map((e, i) => ({ ...e, speaker: e.speaker || lineSpeakers[i] || "불명" }));
   const lines = withSpeakers.map((e) => e.text);
@@ -249,23 +281,8 @@ export function buildAnalysis(entries, raw = {}, sections = []) {
   for (const e of withSpeakers) if (e.speaker !== "불명" && !speakers.includes(e.speaker)) speakers.push(e.speaker);
 
   const time = computeTimeMetrics(withSpeakers, sections);
-  const longSet = new Set(time.longTurn.lines);
-
-  const questions = normalizeQuoted(raw.questions, lines, speakerOf).map((q) => ({
-    line: q.line,
-    speaker: q.speaker,
-    quote: q.quote,
-    answered: q.answered === true,
-    followUpOf: toInt(q.followUpOf),
-    keptTalking: keptTalkingAfter(lines[q.line - 1], q.quote)
-  }));
-  const confusions = normalizeQuoted(raw.confusions, lines, speakerOf).map((c) => {
-    // 바로 앞 차례가 다른 사람의 긴 혼자 말하기였는가
-    const prev = c.line - 1;
-    return { line: c.line, speaker: c.speaker, quote: c.quote, afterLong: prev >= 1 && longSet.has(prev) && speakerOf(prev) !== c.speaker, start: withSpeakers[c.line - 1].start };
-  });
-  const paraphrases = normalizeQuoted(raw.paraphrases, lines, speakerOf).map((p) => ({ line: p.line, speaker: p.speaker, quote: p.quote }));
-  const vagueRefs = normalizeQuoted(raw.vagueRefs, lines, speakerOf).map((v) => ({ line: v.line, speaker: v.speaker, quote: v.quote }));
+  const questions = normalizeQuoted(raw.questions, lines, speakerOf).map((q) => ({ line: q.line, speaker: q.speaker, quote: q.quote, answered: q.answered === true }));
+  const confusions = normalizeQuoted(raw.confusions, lines, speakerOf).map((c) => ({ line: c.line, speaker: c.speaker, quote: c.quote }));
   const feedbacks = normalizeQuoted(raw.feedbacks, lines, speakerOf).map((f) => ({
     line: f.line,
     speaker: f.speaker,
@@ -273,55 +290,36 @@ export function buildAnalysis(entries, raw = {}, sections = []) {
     grounded: f.grounded === true,
     nextAction: f.nextAction === true
   }));
-  const topicStarts = [];
-  for (const t of Array.isArray(raw.topicStarts) ? raw.topicStarts : []) {
-    const line = toInt(t?.line);
-    if (line === null || line < 1 || line > lines.length || topicStarts.some((x) => x.line === line)) continue;
-    const speaker = speakerOf(line);
-    if (speaker) topicStarts.push({ line, speaker, title: String(t?.title || "").trim() });
-  }
-  topicStarts.sort((a, b) => a.line - b.line);
-  const pointFirst = new Map();
-  for (const p of Array.isArray(raw.pointFirst) ? raw.pointFirst : []) {
-    const line = toInt(p?.line);
-    if (longSet.has(line) && !pointFirst.has(line)) pointFirst.set(line, p.first === true);
-  }
-  const terms = normalizeTerms(raw.terms, lines, speakerOf);
+  const explanations = normalizeQuoted(raw.explanations, lines, speakerOf).map((x) => {
+    const name = String(x.term || "").trim();
+    return { line: x.line, speaker: x.speaker, quote: x.quote, term: missionTermOf(name, mission) || name };
+  });
+  const flow = buildFlow(raw.flow, withSpeakers, sections);
+  const terms = missionTermsInTalk(mission, withSpeakers, explanations);
 
   const per = Object.fromEntries(
     speakers.map((s) => {
       const qs = questions.filter((q) => q.speaker === s);
-      const stackedTurns = new Set(qs.map((q) => q.line).filter((ln, i, arr) => arr.indexOf(ln) !== i)).size;
-      const myLong = time.longTurn.lines.filter((ln) => speakerOf(ln) === s);
       const fbs = feedbacks.filter((f) => f.speaker === s);
       return [
         s,
         {
           talk: time.bySpeaker[s]?.talk || 0,
           rate: time.bySpeaker[s]?.rate ?? null,
-          longTurns: myLong,
+          longTurns: time.longTurn.lines.filter((ln) => speakerOf(ln) === s),
           questions: qs.length,
           answered: qs.filter((q) => q.answered).length,
-          keptTalking: qs.filter((q) => q.keptTalking).length,
-          stackedTurns,
-          chain: longestChain(qs),
-          topicStarts: topicStarts.filter((t) => t.speaker === s).length,
-          // 이 사람의 긴 발언 뒤에 상대가 헷갈린 횟수
-          partnerConfusionsAfterMyLong: confusions.filter((c) => c.speaker !== s && c.afterLong && speakerOf(c.line - 1) === s).length,
           confusions: confusions.filter((c) => c.speaker === s).length,
-          paraphrases: paraphrases.filter((p) => p.speaker === s).length,
-          pointFirst: myLong.filter((ln) => pointFirst.get(ln) === true).length,
-          pointChecked: myLong.filter((ln) => pointFirst.has(ln)).length,
-          vagueRefs: vagueRefs.filter((v) => v.speaker === s),
           feedbacks: fbs.length,
           grounded: fbs.filter((f) => f.grounded).length,
-          nextAction: fbs.filter((f) => f.nextAction).length
+          nextAction: fbs.filter((f) => f.nextAction).length,
+          explanations: explanations.filter((x) => x.speaker === s).length
         }
       ];
     })
   );
   const totalTalk = speakers.reduce((a, s) => a + per[s].talk, 0);
-  const hasObservations = ["questions", "confusions", "feedbacks", "terms", "topicStarts"].some((k) => Array.isArray(raw[k]));
+  const hasObservations = ["questions", "confusions", "feedbacks", "flow", "explanations"].some((k) => Array.isArray(raw[k]));
   return {
     speakers,
     entries: withSpeakers,
@@ -330,10 +328,9 @@ export function buildAnalysis(entries, raw = {}, sections = []) {
     per,
     questions,
     confusions,
-    paraphrases,
-    vagueRefs,
     feedbacks,
-    topicStarts,
+    explanations,
+    flow,
     terms,
     roles: normalizeRoles(raw.roles, speakers, { lines, questionCounts: Object.fromEntries(speakers.map((s) => [s, per[s].questions])) }),
     hasObservations

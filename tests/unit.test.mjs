@@ -27,7 +27,7 @@ import {
 import { groupKeptSegments, recordingFileName, summarizeKeptChunks } from "../src/storage.js";
 import { formatClock, parseClock, parseLabeledTranscript } from "../src/transcript.js";
 import { createSpeechController } from "../src/speech.js";
-import { buildTimeline, normalizeConversationPoints, numberTranscriptLines, splitTranscriptLines } from "../src/metrics.js";
+import { numberTranscriptLines, splitTranscriptLines } from "../src/metrics.js";
 
 test("model filtering excludes legacy <= 2.5 and non-chat models", () => {
   assert.deepEqual(parseGeminiVersion("models/gemini-3.1-pro"), { major: 3, minor: 1, id: "gemini-3.1-pro" });
@@ -132,17 +132,23 @@ test("every prompt builder splits role/rules (system) from conversation material
   assert.match(refine.user, /함수 분리/);
   assert.match(refine.user, /화자1: 평가자/);
 
-  // 한 번의 호출에 역할·포인트·돌아보기 관찰이 함께 들어 있고, 모든 줄에 기호를 붙이게 하지 않는다
-  for (const key of ['"roles"', '"points"', '"questions"', '"confusions"', '"paraphrases"', '"vagueRefs"', '"pointFirst"', '"terms"', '"feedbacks"', '"topicStarts"']) {
+  // 한 번의 호출에 초안 점검·역할·돌아보기 관찰이 함께 들어 있고, 모든 줄에 기호를 붙이게 하지 않는다
+  for (const key of ['"criteria"', '"roles"', '"flow"', '"questions"', '"confusions"', '"feedbacks"', '"explanations"']) {
     assert.ok(full.system.includes(key), key);
+  }
+  // 화면에 쓰지 않는 관찰은 더 받지 않는다
+  for (const key of ['"points"', '"paraphrases"', '"vagueRefs"', '"pointFirst"', '"terms"', '"topicStarts"', "[긴 발언]"]) {
+    assert.ok(!full.system.includes(key), key);
   }
   assert.ok(!full.system.includes('"lines"'));
   assert.match(full.system, /물음표가 없어도/);
   assert.match(full.system, /점수·비율을 매기지 않고/);
-  assert.match(full.system, /\[긴 발언\] 없음/);
-  assert.match(buildFullAnalysisPrompt({ numberedTranscript: transcript, longLines: [3, 9] }).system, /\[긴 발언\] 3, 9번 줄/);
-  // 초안을 맨 앞에 둔다(잘려도 초안은 살림)
-  assert.ok(full.system.indexOf('"drafts"') < full.system.indexOf('"questions"'));
+  assert.match(full.system, /건설성.*구체성.*기술적 정확성/);
+  // 초안을 맨 앞에 두고 점검은 초안 뒤에 둔다(잘려도 초안은 살림)
+  assert.ok(full.system.indexOf('"drafts"') < full.system.indexOf('"criteria"'));
+  assert.ok(full.system.indexOf('"criteria"') < full.system.indexOf('"questions"'));
+  // 다시 쓰기도 점검을 함께 받는다
+  assert.ok(refine.system.includes('"criteria"'));
 });
 
 test("sanitizeDraftText strips markdown the feedback box cannot render", () => {
@@ -250,37 +256,6 @@ test("transcript lines are split and numbered for the model", () => {
   const lines = splitTranscriptLines("  첫 줄 \n\n둘째 줄\n셋째 줄\n");
   assert.deepEqual(lines, ["첫 줄", "둘째 줄", "셋째 줄"]);
   assert.equal(numberTranscriptLines(lines), "[1] 첫 줄\n[2] 둘째 줄\n[3] 셋째 줄");
-});
-
-test("buildTimeline uses seconds when most chunks are timed, otherwise falls back to order", () => {
-  const timed = buildTimeline([
-    { speaker: "평가자", chars: 10, relation: "미션 관련", t: 0 },
-    { speaker: "피평가자", chars: 10, relation: "잡담", t: 30 },
-    { speaker: "평가자", chars: 10, relation: "미션 관련", t: 60 }
-  ]);
-  assert.equal(timed.basis, "time");
-  assert.equal(timed.durationSec, 90); // 마지막 묶음은 평균 간격(30초)만큼
-  assert.deepEqual(timed.segments.map((s) => [s.start, s.width]), [[0, 1 / 3], [1 / 3, 1 / 3], [2 / 3, 1 / 3]]);
-  assert.equal(timed.segments[1].relation, "잡담");
-
-  const ordered = buildTimeline([
-    { speaker: "평가자", chars: 30, relation: "미션 관련", t: null },
-    { speaker: "피평가자", chars: 10, relation: "잡담", t: null }
-  ]);
-  assert.equal(ordered.basis, "order");
-  assert.deepEqual(ordered.segments.map((s) => [s.start, s.width]), [[0, 0.75], [0.75, 0.25]]);
-});
-
-test("normalizeConversationPoints keeps speaker labels and drops empty points", () => {
-  const points = normalizeConversationPoints([
-    { speaker: "화자2", topic: "상태 분리", kind: "설명", quote: "“화면과 데이터는 따로 살아요”", summary: "상태를 나눈 이유" },
-    { speaker: "", summary: "화자 없는 포인트" },
-    { speaker: "화자1", summary: "" } // 내용 없으면 버림
-  ]);
-  assert.equal(points.length, 2);
-  assert.equal(points[0].quote, "화면과 데이터는 따로 살아요");
-  assert.equal(points[0].speaker, "화자2");
-  assert.equal(points[1].speaker, "공통");
 });
 
 test("createSpeechController reports elapsed seconds with each finalized result", () => {

@@ -55,18 +55,18 @@ test("the default rules keep the fact rule and drop the lists of banned phrases"
 });
 
 test("with no edits every builder sends the default text unchanged", () => {
-  // 2026-12-18에 금지형 문장을 정리한 뒤의 출력에서 뜬 해시다. 지시문을 일부러 바꿨다면 이 값을 새로 떠서 고친다.
+  // 2026-12-18에 세 기준·아쉬운 점 규칙과 초안 점검을 넣고 쓰지 않는 관찰을 뺀 뒤의 출력에서 뜬 해시다. 지시문을 일부러 바꿨다면 이 값을 새로 떠서 고친다.
   const before = {
-    fullDefault: "9c53e545c1bdb052",
-    fullAll: "6071f0cd04d2cc3d",
-    refineRequest: "c4207111c57a6d29",
-    refinePlain: "349c365f25c89535",
-    web: "7d51253c08cefc00",
-    webPlain: "a122ba10ce5b66a9"
+    fullDefault: "8acfd8abefc626f9",
+    fullAll: "f3ef403e4cfb9717",
+    refineRequest: "c1034544aabfae13",
+    refinePlain: "368ea5f3e55ec061",
+    web: "9cefdeab9e2d2f9c",
+    webPlain: "01a8e977b8b38a3e"
   };
   const now = {
     fullDefault: buildFullAnalysisPrompt({ numberedTranscript: transcript }).system,
-    fullAll: buildFullAnalysisPrompt({ numberedTranscript: transcript, mission, unlabeled: true, longLines: [3, 9], memo: "메모" }).system,
+    fullAll: buildFullAnalysisPrompt({ numberedTranscript: transcript, mission, unlabeled: true, memo: "메모" }).system,
     refineRequest: buildRefinePrompt({ request: "더 담백하게", drafts, roles: { 화자1: "평가자" }, numberedTranscript: transcript, mission, memo: "메모" }).system,
     refinePlain: buildRefinePrompt({ drafts, roles: {}, numberedTranscript: transcript }).system,
     web: buildWebLlmPrompt({ numberedTranscript: transcript, mission, memo: "메모" }),
@@ -87,7 +87,7 @@ test("with no edits every builder sends the default text unchanged", () => {
 test("the section list is exactly what the full prompt sends", () => {
   for (const args of [
     {},
-    { mission, unlabeled: true, longLines: [3, 9], memo: "메모" },
+    { mission, unlabeled: true, memo: "메모" },
     { memo: "메모", edits: { tone: "반말로 씁니다.", rules: "- 규칙 하나", example: "예시" } }
   ]) {
     const sections = fullAnalysisSections(args);

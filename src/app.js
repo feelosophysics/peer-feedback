@@ -18,17 +18,15 @@ import {
   transcriptToText
 } from "./pipeline.js";
 import { buildRefinePrompt, buildWebLlmPrompt } from "./prompts.js";
-import { formatDuration, generateId, normalizeDrafts, parseModelJson } from "./utils.js";
+import { formatDuration, generateId, normalizeCriteria, normalizeDrafts, parseModelJson } from "./utils.js";
 import {
   clearLegacyLocalKeys,
   clearSessionBackup,
   loadMissionPref,
-  loadMyRolePref,
   loadSessionBackup,
   openDb,
   recordingFileName,
   saveMissionPref,
-  saveMyRolePref,
   saveSessionBackup
 } from "./storage.js";
 import { MISSIONS, findMission } from "./missions.js";
@@ -48,7 +46,7 @@ import { createPromptEditor } from "./prompt-view.js";
 import { createTabAlert } from "./tab-alert.js";
 import { partialDraftTexts } from "./gemini-race.js";
 import { setupChangelog } from "./changelog-view.js";
-import { renderReflectionView, renderSegmentList, renderTranscriptView } from "./reflection-view.js";
+import { renderDraftCriteria, renderReflectionView, renderSegmentList, renderTranscriptView } from "./reflection-view.js";
 import {
   addAuditLog,
   appendLiveLine,
@@ -74,7 +72,6 @@ const state = {
   screen: "home",
   tab: "drafts", // 결과 화면 탭: drafts | reflection | transcript
   db: null,
-  myRole: loadMyRolePref(), // 대화 돌아보기의 '나는 평가자/피평가자'
   connectionCheck: "", // "" 모름 | fail 키가 틀렸다고 확인됨
   speechLines: [], // 녹음 중 Chrome 받아적기가 확정한 줄(화자 표시 없음). 키가 없을 때만 쓴다.
   // 이번 대화의 정리 작업. 새로고침해도 이어 가도록 localStorage에 남긴다.
@@ -864,7 +861,7 @@ function showResult({ fresh = false, fillDrafts = fresh } = {}) {
   }
   setResultMode(false);
   el.transcriptMeta.textContent = "[시작–끝]은 녹음을 시작한 때부터 잰 시각";
-  const analysis = buildAnalysis(state.transcript.entries, res.analysisRaw || {}, state.transcript.sections || []);
+  const analysis = buildAnalysis(state.transcript.entries, res.analysisRaw || {}, state.transcript.sections || [], jobMission());
   // 사용자가 바꾼 역할은 결과에 남겨 둔 값을 쓴다.
   res.roles ||= analysis.roles;
   state.view = { analysis, roles: res.roles };
@@ -876,6 +873,7 @@ function showResult({ fresh = false, fillDrafts = fresh } = {}) {
   }
   renderResultNote();
   renderRoleLabels();
+  renderCriteria();
   renderReflection();
   renderTranscript();
   renderTiming();
@@ -907,17 +905,26 @@ function renderRoleLabels() {
 
 function renderReflection() {
   const { analysis, roles } = state.view;
-  renderReflectionView(el.reflectionBody, {
-    analysis,
-    roles,
-    myRole: state.myRole,
-    partial: state.job.result.partial,
-    onMyRoleChange: (role) => {
-      state.myRole = role;
-      saveMyRolePref(role);
-      renderReflection();
-    }
-  });
+  renderReflectionView(el.reflectionBody, { analysis, roles, partial: state.job.result.partial });
+}
+
+/** 초안 아래 '플랫폼 기준에 닿은 문장'. 지금 칸의 글과 맞춰 보므로 고칠 때마다 다시 그린다. */
+function renderCriteria(which = [0, 1]) {
+  const res = state.job?.result;
+  if (!res?.drafts || res.speechOnly) return;
+  const boxes = [el.draftCritA, el.draftCritB];
+  const areas = [el.draftTextareaA, el.draftTextareaB];
+  for (const i of which) {
+    const d = res.drafts[i];
+    if (!d) continue;
+    renderDraftCriteria(boxes[i], {
+      criteria: Array.isArray(res.criteria) ? res.criteria[i] || null : null,
+      text: areas[i].value,
+      analysis: state.view?.analysis || null,
+      from: d.from,
+      to: d.to
+    });
+  }
 }
 
 function renderTranscript() {
@@ -994,8 +1001,10 @@ async function regenerateDrafts() {
       edits
     });
     const { text, modelId } = await generateJson({ config: getConfig(), prompt, ...llmHooks(controller.signal) });
-    const next = normalizeDrafts(parseModelJson(text).drafts, res.drafts.map((d) => d.from));
+    const parsed = parseModelJson(text);
+    const next = normalizeDrafts(parsed.drafts, res.drafts.map((d) => d.from));
     res.drafts = next;
+    res.criteria = normalizeCriteria(parsed.criteria, next);
     if (memoText) res.memoUsed = true;
     if (Object.keys(edits).length) res.promptEdited = true;
     renderResultNote();
@@ -1003,6 +1012,7 @@ async function regenerateDrafts() {
     el.draftTextareaB.value = next[1].text;
     updateCharCount(el.draftTextareaA, el.draftCountA);
     updateCharCount(el.draftTextareaB, el.draftCountB);
+    renderCriteria();
     persistJob();
     log(`요청대로 초안을 다시 썼어요 (${modelId})`, "ok");
     tabAlert.notify("redone");
@@ -1472,6 +1482,7 @@ function bindEvents() {
     if (d) {
       d.text = textarea.value;
       persistJob();
+      renderCriteria([idx]);
     }
   };
   el.draftTextareaA.addEventListener("input", syncDraft(0, el.draftTextareaA, el.draftCountA));

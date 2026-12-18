@@ -3,9 +3,7 @@ import { SEGMENT_CONTEXT_LINES, SEGMENT_OVERLAP_SECONDS, TRANSCRIBE_MODEL } from
 import { mergeSegments, sectionNeedsCheck } from "./chunking.js";
 import { formatLabeledLine, parseLabeledTranscript } from "./transcript.js";
 import { buildFullAnalysisPrompt, buildHabitAnalysisPrompt } from "./prompts.js";
-import { computeTimeMetrics } from "./habits.js";
-import { normalizeConversationPoints } from "./metrics.js";
-import { normalizeDrafts, parseModelJson, salvageDraftsFromText } from "./utils.js";
+import { normalizeCriteria, normalizeDrafts, parseModelJson, salvageDraftsFromText } from "./utils.js";
 
 /** 받아적은 글을 줄로 읽는다. 화자 라벨 형식이 아니면 null */
 export function parseSegmentText(text) {
@@ -182,25 +180,24 @@ function tryParse(text) {
 }
 
 /**
- * 초안 + 역할 + 포인트 + 말하기 관찰을 한 번에 받는다.
+ * 초안 + 초안 점검 + 역할 + 말하기 관찰을 한 번에 받는다.
  * 응답이 길이 한도(MAX_TOKENS)에서 잘렸으면 초안은 살리고, 돌아보기 관찰만 한 번 더 부른다.
  * memo: 사용자가 '초안에 참고'를 켠 메모(초안에만 쓰고, 잘린 뒤의 관찰 전용 호출에는 보내지 않는다)
  * edits: 지시문 창에서 고친 구역(초안 쓰는 법에만 쓰여, 관찰 전용 호출에는 보내지 않는다)
  * generate(prompt) → { text, modelId, finishReason }
- * 돌려주는 값: { drafts, points, analysisRaw, modelId, calls, partial }
+ * 돌려주는 값: { drafts, criteria(없으면 null), analysisRaw, modelId, calls, partial }
  */
 export async function analyzeConversation({ entries, sections = [], generate, mission = null, unlabeled = false, memo = "", edits = {}, onLog }) {
   const speakers = [...new Set(entries.map((e) => e.speaker).filter(Boolean))];
   const numberedTranscript = numberedTranscriptOf(entries, { unlabeled });
-  // 긴 발언은 브라우저가 고른다(이 대화 발언 길이의 상위 10%). 모델은 그 줄의 요지 위치만 본다.
-  const longLines = computeTimeMetrics(entries, sections).longTurn.lines;
-  const first = await generate(buildFullAnalysisPrompt({ numberedTranscript, mission, unlabeled, longLines, memo, edits }));
+  const first = await generate(buildFullAnalysisPrompt({ numberedTranscript, mission, unlabeled, memo, edits }));
   let calls = 1;
   const parsed = first.finishReason === "MAX_TOKENS" ? null : tryParse(first.text);
   if (parsed) {
+    const drafts = normalizeDrafts(parsed.drafts, unlabeled ? ["화자1", "화자2"] : speakers);
     return {
-      drafts: normalizeDrafts(parsed.drafts, unlabeled ? ["화자1", "화자2"] : speakers),
-      points: normalizeConversationPoints(parsed.points),
+      drafts,
+      criteria: normalizeCriteria(parsed.criteria, drafts),
       analysisRaw: parsed,
       modelId: first.modelId,
       calls,
@@ -213,7 +210,7 @@ export async function analyzeConversation({ entries, sections = [], generate, mi
   calls += 1;
   let analysisRaw = {};
   try {
-    const res = await generate(buildHabitAnalysisPrompt({ numberedTranscript, mission, unlabeled, longLines }));
+    const res = await generate(buildHabitAnalysisPrompt({ numberedTranscript, mission, unlabeled }));
     analysisRaw = tryParse(res.text) || {};
     if (!tryParse(res.text)) onLog?.("돌아보기 관찰 응답을 읽지 못했습니다.", "warn");
   } catch (err) {
@@ -221,7 +218,7 @@ export async function analyzeConversation({ entries, sections = [], generate, mi
   }
   return {
     drafts: normalizeDrafts(salvaged.drafts, unlabeled ? ["화자1", "화자2"] : speakers),
-    points: [],
+    criteria: null,
     analysisRaw,
     modelId: first.modelId,
     calls,

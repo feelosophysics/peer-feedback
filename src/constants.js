@@ -4,8 +4,8 @@ export const DB_VERSION = 5;
 export const STORE_KEPT_AUDIO = "kept_recordings"; // 지금 대화의 녹음(파기하거나 만료될 때까지)
 export const LEGACY_STORES = ["active_chunks", "extracted_notes", "habit_records"];
 
-// 예전 버전이 남긴 저장값. 시작할 때 지우기만 한다(게이트웨이 설정, 기억해 둔 키, Chrome 받아적기 설정).
-export const LEGACY_LOCAL_KEYS = ["peer_feedback_gateway_base_url", "peer_feedback_key_gateway", "peer_feedback_web_speech"];
+// 예전 버전이 남긴 저장값. 시작할 때 지우기만 한다(게이트웨이 설정, 기억해 둔 키, Chrome 받아적기 설정, 돌아보기의 '나는' 역할).
+export const LEGACY_LOCAL_KEYS = ["peer_feedback_gateway_base_url", "peer_feedback_key_gateway", "peer_feedback_web_speech", "peer_feedback_my_role"];
 export const TRANSCRIPT_BACKUP_STORAGE = "peer_feedback_transcript_backup_v1"; // 예전 형식(지우기만 함)
 export const SESSION_BACKUP_STORAGE = "peer_feedback_session_v2"; // 조각별 받아적기 진행 상태
 // 공용 PC라 대화 데이터에도 키와 같은 보관 기한을 둔다: { lastActiveAt, endedAt }
@@ -13,7 +13,6 @@ export const DATA_LEASE_STORAGE = "peer_feedback_data_lease_v1";
 export const MEMO_STORAGE = "peer_feedback_memo_v1"; // 메모장: { text, use, stamp, touchedAt }
 export const PROMPT_EDIT_STORAGE = "peer_feedback_prompt_edit_v1"; // 고친 지시: { edits: { tone, rules, example }, touchedAt }
 export const MISSION_PREF_STORAGE = "peer_feedback_mission";
-export const MY_ROLE_PREF_STORAGE = "peer_feedback_my_role"; // 대화 돌아보기에서 고른 '나는 평가자/피평가자'
 export const MODEL_SKIP_STORAGE = "peer_feedback_model_skip_v1"; // 하루 한도에 걸렸거나 없는 모델을 건너뛰는 기억
 
 export const CHUNK_TIMESLICE_MS = 5000; // 5초마다 녹음 조각을 저장

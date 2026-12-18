@@ -1,10 +1,11 @@
-// 대화 돌아보기 탭: 시간·듣는 사람 부담·질문 흐름·용어 맞추기·피드백 질 다섯 갈래의 지표와 대본.
-// 지표마다 무엇과 견준 값인지(일어남·대화 안·모델 판단) 꼬리표를 단다. 해석 문장은 사실만 쓴다.
-// 모델이나 대본에서 온 글자는 모두 textContent로만 넣는다.
+// 대화 돌아보기 탭: 두 사람을 같은 기준으로 나란히 보여 준다(대화 흐름·말한 몫·말 빠르기·질문과 되물음·피드백에 쓸 재료).
+// 두 사람은 색만이 아니라 모양(● ▲)·이름·좌우 위치로도 나눈다(색약). 숫자는 점수가 아니라 센 값이고, 근거 인용을 앞에 둔다.
+// 초안 탭의 '플랫폼 기준에 닿은 문장'도 여기서 그린다. 모델이나 대본에서 온 글자는 모두 textContent로만 넣는다.
 import { formatSeconds } from "./metrics.js";
 import { labelOfRole } from "./habits.js";
 import { formatLabeledLine } from "./transcript.js";
 import { transcriptRows } from "./pipeline.js";
+import { CRITERIA_KEYS, sentenceForPrefix } from "./utils.js";
 
 function makeEl(tag, className, text) {
   const node = document.createElement(tag);
@@ -13,328 +14,348 @@ function makeEl(tag, className, text) {
   return node;
 }
 
-export function renderMyRoleToggle(myRole, onChange) {
-  const box = makeEl("div", "myrole-toggle");
-  box.setAttribute("role", "radiogroup");
-  box.setAttribute("aria-label", "이 대화에서 나의 역할");
-  box.appendChild(makeEl("span", "myrole-label", "나는"));
-  for (const role of ["평가자", "피평가자"]) {
-    const btn = makeEl("button", `myrole-btn${role === myRole ? " is-active" : ""}`, role);
-    btn.type = "button";
-    btn.setAttribute("role", "radio");
-    btn.setAttribute("aria-checked", String(role === myRole));
-    btn.addEventListener("click", () => {
-      if (role !== myRole) onChange?.(role);
-    });
-    box.appendChild(btn);
-  }
-  return box;
-}
-
-
-// ── 새 지표 화면 ──
-
-const KIND = {
-  event: { cls: "rf-k-event", text: "일어남", title: "기준 숫자 없이 일어났는지만 봐요" },
-  within: { cls: "rf-k-within", text: "대화 안", title: "이 대화 안에서 견준 값이에요" },
-  model: { cls: "rf-k-model", text: "모델 판단", title: "모델이 고른 줄이라 틀릴 수 있어요. 인용으로 확인해 주세요" }
-};
-
-function badge(kind) {
-  const k = KIND[kind];
-  const b = makeEl("span", `rf-k ${k.cls}`, k.text);
-  b.title = k.title;
-  return b;
-}
-
-const shortQuote = (q, n = 28) => (q.length > n ? `${q.slice(0, n)}…` : q);
-
-/** 지표 카드: label, kinds, value, notes(사실 문장), ref(회색 참고) */
-function card({ label, kinds = [], value, notes = [], ref = "" }) {
-  const box = makeEl("div", "rf-card");
-  const head = makeEl("p", "rf-label", label);
-  for (const k of kinds) head.appendChild(badge(k));
-  box.appendChild(head);
-  box.appendChild(makeEl("p", "rf-value", value));
-  for (const n of notes.filter(Boolean)) box.appendChild(makeEl("p", "rf-note", n));
-  if (ref) box.appendChild(makeEl("p", "rf-ref", ref));
-  return box;
-}
-
-function section(title) {
-  const sec = makeEl("section", "refl-section");
-  sec.appendChild(makeEl("h3", "refl-section-title", title));
-  const grid = makeEl("div", "rf-grid");
-  sec.appendChild(grid);
-  return { sec, grid };
-}
-
-const fmtSize = (basis, size) => (basis === "time" ? formatDuration(size) : `${Math.round(size)}자`);
+const MARK = ["●", "▲"];
+const SIDE = ["a", "b"];
+const shortQuote = (q, n = 60) => (q.length > n ? `${q.slice(0, n)}…` : q);
 
 function formatDuration(sec) {
   const s = Math.round(sec);
   return s < 60 ? `${s}초` : `${Math.floor(s / 60)}분 ${s % 60}초`;
 }
 
-/** 줄의 시각("12:40") — 시각을 믿을 수 있을 때만 */
-function at(analysis, line) {
+/** 왼쪽(●)에 평가자, 오른쪽(▲)에 피평가자. 역할을 모르면 대본 순서. */
+export function sideOrder(analysis, roles) {
+  const a = labelOfRole(roles, "평가자");
+  const b = labelOfRole(roles, "피평가자");
+  if (a && b && analysis.speakers.includes(a) && analysis.speakers.includes(b)) return [a, b];
+  return analysis.speakers.slice(0, 2);
+}
+
+function lineTime(analysis, line) {
   const e = analysis.entries[line - 1];
   return analysis.time.basis === "time" && Number.isFinite(e?.start) ? formatSeconds(e.start) : `${line}번째 줄`;
 }
 
-/** 헷갈림 지도: 긴 혼자 말하기 구간(띠)과 헷갈림(핀)을 같은 축에 놓는다. */
-function confusionMap(analysis, me) {
-  const { entries, time } = analysis;
+/** 사람 표시: 글자(● ▲)에 사람 색을 입힌다. shape면 눈금 위에 찍는 도형 */
+function marker(i, shape = false) {
+  if (shape) {
+    const m = makeEl("i", `mk mk-${SIDE[i]}`);
+    m.setAttribute("aria-hidden", "true");
+    return m;
+  }
+  return makeEl("span", `mk-t mk-t-${SIDE[i]}`, MARK[i]);
+}
+
+function card(title, why) {
+  const sec = makeEl("section", "rv-card");
+  sec.appendChild(makeEl("h3", "rv-title", title));
+  if (why) sec.appendChild(makeEl("p", "rv-why", why));
+  return sec;
+}
+
+function sideName(i, label, roleText, extra = "") {
+  const p = makeEl("p", "side-name");
+  p.appendChild(marker(i));
+  p.appendChild(document.createTextNode(`${label}${roleText ? ` · ${roleText}` : ""}${extra}`));
+  return p;
+}
+
+/** 접어 두는 근거 목록. items: [{ line, quote, tag }] */
+function evidence(analysis, summary, items) {
+  if (!items.length) return null;
+  const box = makeEl("details", "ev");
+  box.appendChild(makeEl("summary", "", summary));
+  const ul = makeEl("ul");
+  for (const it of items) {
+    const li = makeEl("li");
+    li.appendChild(makeEl("time", "", lineTime(analysis, it.line)));
+    li.appendChild(makeEl("span", "q", `“${shortQuote(it.quote)}”`));
+    li.appendChild(makeEl("span", "tag", it.tag));
+    ul.appendChild(li);
+  }
+  box.appendChild(ul);
+  return box;
+}
+
+const FLOW_CLASS = { 미션: "flow-m", "칭찬·비판": "flow-f", 스몰톡: "flow-s" };
+const FLOW_LABEL = { 미션: "미션 이야기", "칭찬·비판": "칭찬·비판", 스몰톡: "스몰톡" };
+
+function flowCard(analysis, order) {
+  const { flow, terms } = analysis;
+  if (!flow.segments.length && !terms.length) return null;
+  const byTime = flow.basis === "time";
+  const sec = card(
+    "대화 흐름",
+    byTime ? `${formatDuration(flow.total)} 동안 무슨 이야기를 했는지예요.` : "무슨 이야기를 했는지예요(말한 글자 수로 나눴어요)."
+  );
+  if (flow.segments.length) {
+    const bar = makeEl("div", "flow-bar");
+    bar.setAttribute("role", "img");
+    const sums = {};
+    for (const g of flow.segments) sums[g.kind] = (sums[g.kind] || 0) + g.size;
+    const amount = (v) => (byTime ? formatDuration(v) : `${Math.round((v / (flow.total || 1)) * 100)}%`);
+    bar.setAttribute("aria-label", `대화 흐름: ${Object.entries(sums).map(([k, v]) => `${FLOW_LABEL[k]} ${amount(v)}`).join(", ")}`);
+    for (const g of flow.segments) {
+      const part = makeEl("div", FLOW_CLASS[g.kind]);
+      part.style.flex = String(Math.max(g.size, (flow.total || 1) * 0.004));
+      const share = g.size / (flow.total || 1);
+      if (share >= 0.18) part.textContent = FLOW_LABEL[g.kind];
+      part.title = `${FLOW_LABEL[g.kind]} · ${g.fromLine}–${g.toLine}번째 줄${byTime ? ` · ${formatSeconds(g.startSec)}부터 ${formatDuration(g.size)}` : ""}`;
+      bar.appendChild(part);
+    }
+    sec.appendChild(bar);
+    if (byTime) {
+      const axis = makeEl("div", "flow-axis");
+      axis.appendChild(makeEl("span", "", formatSeconds(0)));
+      axis.appendChild(makeEl("span", "", formatSeconds(flow.total)));
+      sec.appendChild(axis);
+    }
+    const legend = makeEl("div", "flow-legend");
+    for (const kind of Object.keys(FLOW_LABEL)) {
+      if (!sums[kind]) continue;
+      const item = makeEl("span");
+      const sw = makeEl("i", FLOW_CLASS[kind]);
+      sw.setAttribute("aria-hidden", "true");
+      item.appendChild(sw);
+      item.appendChild(document.createTextNode(`${FLOW_LABEL[kind]} `));
+      item.appendChild(makeEl("b", "", amount(sums[kind])));
+      legend.appendChild(item);
+    }
+    sec.appendChild(legend);
+  }
+  if (terms.length) {
+    const box = makeEl("div", "flow-terms");
+    box.appendChild(makeEl("p", "", "대화에 나온 미션 용어 · 테두리가 진한 칩은 누군가 왜·어떻게까지 설명한 용어예요"));
+    for (const t of terms) {
+      const chip = makeEl("span", `term-chip${t.explainedBy.length ? " is-explained" : ""}`, t.term);
+      const who = t.explainedBy.map((s) => MARK[order.indexOf(s)]).filter(Boolean).join("");
+      chip.appendChild(makeEl("em", "", t.explainedBy.length ? `설명 ${who}` : "이름만"));
+      box.appendChild(chip);
+    }
+    sec.appendChild(box);
+  }
+  return sec;
+}
+
+function talkCard(analysis, order) {
+  const { time } = analysis;
   const byTime = time.basis === "time";
-  const t0 = byTime ? Math.min(...entries.filter((e) => Number.isFinite(e.start)).map((e) => e.start)) : 0;
-  const t1 = byTime ? Math.max(...entries.filter((e) => Number.isFinite(e.end)).map((e) => e.end)) : entries.length;
-  const span = t1 - t0 || 1;
-  const pos = (line, edge = "start") => {
-    if (!byTime) return (line - (edge === "start" ? 1 : 0)) / span;
-    const e = entries[line - 1];
-    const v = edge === "start" ? e.start : e.end;
-    return Number.isFinite(v) ? (v - t0) / span : null;
-  };
-  const wrap = makeEl("div", "rf-map");
-  const track = makeEl("div", "rf-track");
-  track.setAttribute("role", "img");
-  const partnerConf = analysis.confusions.filter((c) => c.speaker !== me);
-  track.setAttribute("aria-label", `헷갈림 지도: 긴 혼자 말하기 ${time.longTurn.lines.length}번, 되묻거나 다시 확인한 때 ${analysis.confusions.length}번`);
-  for (const ln of time.longTurn.lines) {
-    const a = pos(ln, "start");
-    const b = pos(ln, "end");
-    if (a === null || b === null) continue;
-    const seg = makeEl("span", `rf-seg${analysis.entries[ln - 1].speaker === me ? " is-me" : ""}`);
-    seg.style.left = `${a * 100}%`;
-    seg.style.width = `${Math.max(0.6, (b - a) * 100)}%`;
-    seg.title = `${analysis.entries[ln - 1].speaker === me ? "나" : "상대"}의 긴 혼자 말하기 · ${at(analysis, ln)}`;
-    track.appendChild(seg);
+  const sec = card("말한 몫", "한 사람이 오래 말하면 듣는 사람이 따라가기 어려워요.");
+  const total = analysis.totalTalk || 1;
+  const bar = makeEl("div", "split");
+  bar.setAttribute("role", "img");
+  const pct = order.map((s) => Math.round(((analysis.per[s]?.talk || 0) / total) * 100));
+  bar.setAttribute("aria-label", `말한 몫: ${order.map((s, i) => `${s} ${pct[i]}%`).join(", ")}`);
+  order.forEach((s, i) => {
+    const part = makeEl("div", SIDE[i], i === 0 ? `${MARK[0]} ${s} ${pct[0]}%` : `${s} ${pct[1]}% ${MARK[1]}`);
+    part.style.flex = String(Math.max(1, pct[i]));
+    bar.appendChild(part);
+  });
+  sec.appendChild(bar);
+  const legend = makeEl("div", "split-legend");
+  if (byTime) {
+    legend.appendChild(makeEl("span", "", formatDuration(analysis.per[order[0]]?.talk || 0)));
+    legend.appendChild(makeEl("span", "", `둘이 말한 시간 ${formatDuration(total)}`));
+    legend.appendChild(makeEl("span", "", formatDuration(analysis.per[order[1]]?.talk || 0)));
+  } else {
+    legend.appendChild(makeEl("span", "", "말한 글자 수로 쟀어요(시각을 믿을 수 있는 받아적기가 부족해요)"));
   }
-  for (const c of analysis.confusions) {
-    const x = pos(c.line, "start");
-    if (x === null) continue;
-    const pin = makeEl("span", `rf-pin${c.speaker === me ? " is-me" : ""}`);
-    pin.style.left = `${x * 100}%`;
-    pin.title = `${c.speaker === me ? "내가" : "상대가"} 되물음 · ${at(analysis, c.line)} “${c.quote}”`;
-    track.appendChild(pin);
+  sec.appendChild(legend);
+  const longs = order
+    .map((s, i) => {
+      const line = analysis.per[s]?.longTurns?.slice().sort((x, y) => (time.longTurn.sizeOf?.[y] || 0) - (time.longTurn.sizeOf?.[x] || 0))[0];
+      if (!line) return null;
+      const size = time.longTurn.sizeOf?.[line] || 0;
+      return { line, quote: analysis.entries[line - 1].text, tag: `${MARK[i]} ${byTime ? formatDuration(size) : `${Math.round(size)}자`}` };
+    })
+    .filter(Boolean);
+  const ev = evidence(analysis, "가장 길게 말한 차례", longs);
+  if (ev) sec.appendChild(ev);
+  return sec;
+}
+
+function rateCard(analysis, order) {
+  const sec = card("말 빠르기", "초당 한글 음절 수예요. 차례 안의 짧은 쉼은 포함해요.");
+  const rates = order.map((s) => analysis.per[s]?.rate);
+  if (!rates.some((r) => Number.isFinite(r))) {
+    sec.appendChild(makeEl("p", "fine", "말한 시각을 믿을 수 있는 받아적기가 부족하거나 말한 시간이 짧아 재지 못했어요."));
+    return sec;
   }
-  wrap.appendChild(track);
-  const axis = makeEl("div", "rf-axis");
-  axis.appendChild(makeEl("span", "", byTime ? formatSeconds(0) : "처음"));
-  axis.appendChild(makeEl("span", "", "보라 띠 = 내 긴 혼자 말하기(옅으면 상대) · 주황 핀 = 상대가 되묻거나 다시 확인함(회색이면 나)"));
-  axis.appendChild(makeEl("span", "", byTime ? formatSeconds(span) : "끝"));
-  wrap.appendChild(axis);
-  const after = partnerConf.filter((c) => c.afterLong && analysis.entries[c.line - 2]?.speaker === me).length;
-  const first = partnerConf[0];
-  const facts = [
-    partnerConf.length
-      ? `상대가 되묻거나 다시 확인한 ${partnerConf.length}번 중 ${after}번이 내 긴 혼자 말하기 바로 다음 차례`
-      : "상대가 되묻거나 다시 확인한 때가 없었어요",
-    first ? `${at(analysis, first.line)} “${first.quote}”` : ""
-  ];
-  for (const f of facts.filter(Boolean)) wrap.appendChild(makeEl("p", "rf-note", f));
-  wrap.appendChild(makeEl("p", "rf-ref", "참고: 12개 언어 일상 대화에서 되묻기는 평균 약 1.4분에 한 번 나와요(Dingemanse 외 2015). 되묻기 자체는 자연스러운 일이에요."));
-  return wrap;
+  const lo = 2;
+  const hi = 8;
+  const at = (v) => `${((Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo)) * 100}%`;
+  const scale = makeEl("div", "rate-scale");
+  scale.setAttribute("role", "img");
+  scale.setAttribute("aria-label", `말 빠르기: ${order.map((s, i) => `${s} ${Number.isFinite(rates[i]) ? `초당 ${rates[i].toFixed(1)}음절` : "재지 못함"}`).join(", ")}`);
+  scale.appendChild(makeEl("div", "rate-line"));
+  const band = makeEl("div", "rate-ref");
+  band.style.left = at(4.0);
+  band.style.width = `${(0.2 / (hi - lo)) * 100}%`;
+  scale.appendChild(band);
+  order.forEach((s, i) => {
+    if (!Number.isFinite(rates[i])) return;
+    const pos = (Math.min(hi, Math.max(lo, rates[i])) - lo) / (hi - lo);
+    // 양 끝에 가까우면 이름표를 안쪽으로 붙여 잘리지 않게
+    const edge = pos < 0.15 ? " at-start" : pos > 0.85 ? " at-end" : "";
+    const m = makeEl("div", `rate-mark is-${SIDE[i]}${edge}`);
+    m.style.left = at(rates[i]);
+    m.appendChild(makeEl("span", "", `${MARK[i]} ${s} ${rates[i].toFixed(1)}`));
+    m.appendChild(marker(i, true));
+    scale.appendChild(m);
+  });
+  sec.appendChild(scale);
+  const ticks = makeEl("div", "rate-ticks");
+  for (const t of [2, 4, 6, 8]) ticks.appendChild(makeEl("span", "", String(t)));
+  sec.appendChild(ticks);
+  sec.appendChild(makeEl("p", "rv-ref", "빗금 띠: 서울 화자 자연 발화, 쉼 포함 초당 약 4.0–4.2음절이에요(참고일 뿐 기준이 아니에요)."));
+  return sec;
+}
+
+function questionCard(analysis, order, roles) {
+  const sec = card("질문과 되물음", "질문이 답을 받았는지, 잘 안 들리거나 헷갈려 되물은 때가 있었는지 봐요.");
+  const pair = makeEl("div", "pair");
+  order.forEach((s, i) => {
+    const P = analysis.per[s] || {};
+    const side = makeEl("div", `side ${SIDE[i]}`);
+    side.appendChild(sideName(i, s, roles[s]?.role || ""));
+    side.appendChild(makeEl("p", "side-val", `질문 ${P.questions || 0}번 · 답 받음 ${P.answered || 0}`));
+    side.appendChild(makeEl("p", "side-sub", P.confusions ? `되물음 ${P.confusions}번` : "되물음 없음"));
+    pair.appendChild(side);
+  });
+  sec.appendChild(pair);
+  const items = [
+    ...analysis.confusions.map((c) => ({ line: c.line, quote: c.quote, tag: `${MARK[order.indexOf(c.speaker)] || ""} 되물음` })),
+    ...analysis.questions.map((q) => ({ line: q.line, quote: q.quote, tag: `${MARK[order.indexOf(q.speaker)] || ""} 질문${q.answered ? " · 답 받음" : ""}` }))
+  ].sort((x, y) => x.line - y.line);
+  const ev = evidence(analysis, `대본에서 보기 (${items.length}줄)`, items);
+  if (ev) sec.appendChild(ev);
+  return sec;
+}
+
+export const CRITERIA = {
+  specific: { title: "구체성", what: "어느 코드·장면인지 짚은 말" },
+  constructive: { title: "건설성", what: "다음에 해 볼 행동을 말한 순간" },
+  technical: { title: "기술적 정확성", what: "개념을 왜·어떻게까지 설명한 순간" }
+};
+
+/** 기준마다 대화에서 찾은 재료: 구체성·건설성은 피드백 줄, 기술적 정확성은 개념 설명 줄 */
+export function materialsOf(analysis, key, speaker) {
+  if (key === "technical") return analysis.explanations.filter((x) => x.speaker === speaker);
+  if (key === "specific") return analysis.feedbacks.filter((f) => f.speaker === speaker && f.grounded);
+  return analysis.feedbacks.filter((f) => f.speaker === speaker && f.nextAction);
+}
+
+function materialCard(analysis, order) {
+  const sec = card("피드백에 쓸 재료", "평가 플랫폼이 피드백을 볼 때 쓰는 세 기준이에요. 대화에서 그 기준을 채울 만한 말을 골랐어요.");
+  for (const key of CRITERIA_KEYS) {
+    const box = makeEl("div", "crit");
+    const head = makeEl("p", "crit-head");
+    head.appendChild(makeEl("b", "", CRITERIA[key].title));
+    head.appendChild(makeEl("span", "", CRITERIA[key].what));
+    box.appendChild(head);
+    const pair = makeEl("div", "pair");
+    order.forEach((s, i) => {
+      const found = materialsOf(analysis, key, s);
+      const side = makeEl("div", `side ${SIDE[i]}`);
+      side.appendChild(sideName(i, s, "", found.length > 1 ? ` · ${found.length}곳` : ""));
+      if (!found.length) side.appendChild(makeEl("p", "none", "이번 대화에서는 안 나왔어요"));
+      for (const f of found.slice(0, 2)) {
+        const q = makeEl("p", "quote");
+        q.appendChild(makeEl("time", "", lineTime(analysis, f.line)));
+        q.appendChild(document.createTextNode(`“${shortQuote(f.quote)}”`));
+        side.appendChild(q);
+      }
+      pair.appendChild(side);
+    });
+    box.appendChild(pair);
+    sec.appendChild(box);
+  }
+  return sec;
 }
 
 /**
  * 돌아보기 탭 전체를 그린다.
- * view = { analysis(buildAnalysis 결과), roles, myRole, partial, onMyRoleChange }
+ * view = { analysis(buildAnalysis 결과), roles, partial }
  */
 export function renderReflectionView(container, view) {
   container.innerHTML = "";
-  const { analysis, roles, myRole } = view;
-  const me = labelOfRole(roles, myRole) || analysis.speakers[0];
-  const other = analysis.speakers.find((s) => s !== me);
-  const P = analysis.per[me];
-
-  const top = makeEl("div", "refl-top");
-  top.appendChild(renderMyRoleToggle(myRole, view.onMyRoleChange));
-  top.appendChild(makeEl("span", "help-text", "나만 보는 참고 · 초안에는 들어가지 않아요"));
-  container.appendChild(top);
-  const legend = makeEl("div", "rf-legend");
-  for (const k of Object.keys(KIND)) {
-    const item = makeEl("span", "");
-    item.appendChild(badge(k));
-    item.appendChild(document.createTextNode(` ${KIND[k].title}`));
-    legend.appendChild(item);
-  }
-  container.appendChild(legend);
-  if (!P) {
-    container.appendChild(makeEl("p", "help-text", "대본에서 두 사람을 찾지 못해 지표를 만들 수 없어요."));
+  const { analysis, roles } = view;
+  const order = sideOrder(analysis, roles);
+  if (order.length < 2) {
+    container.appendChild(makeEl("p", "help-text", "대본에서 두 사람을 찾지 못해 돌아보기를 만들 수 없어요."));
     return;
   }
-  if (view.partial || !analysis.hasObservations) {
-    container.appendChild(makeEl("p", "notice-inline", "이번에는 모델 관찰을 받지 못해 브라우저가 계산한 지표만 보여 드려요."));
-  }
-  const O = other ? analysis.per[other] : null;
-  const { time } = analysis;
-
-  // 1. 시간
-  const s1 = section("시간");
-  const total = analysis.totalTalk || 1;
-  const shareCard = card({
-    label: "말한 몫",
-    kinds: ["within"],
-    value: O ? `나 ${Math.round((P.talk / total) * 100)} : 상대 ${Math.round((O.talk / total) * 100)}` : "-",
-    notes: [time.basis === "time" ? `받아적기 전용 모델이 받아적은 ${formatDuration(time.timedSec)} 기준` : "시각을 믿을 수 있는 구간이 부족해 글자 수(공백 제외) 기준"]
+  const head = makeEl("div", "rv-head");
+  head.appendChild(makeEl("h2", "", "서로 알아듣기 쉽게 말했을까요?"));
+  head.appendChild(
+    makeEl("p", "", "두 사람을 같은 기준으로 나란히 보여 줘요. 잘하고 못함을 매기지 않고, 대화에서 일어난 일만 세요. 평가자는 질문을, 피평가자는 설명을 더 하게 되니 숫자를 서로 견주지 않아도 돼요.")
+  );
+  container.appendChild(head);
+  const who = makeEl("div", "who-row");
+  order.forEach((s, i) => {
+    const w = makeEl("div", "who");
+    w.appendChild(marker(i));
+    w.appendChild(document.createTextNode(`${s} `));
+    w.appendChild(makeEl("small", "", roles[s]?.role || ""));
+    who.appendChild(w);
   });
-  if (O) {
-    const bar = makeEl("div", "rf-bar");
-    const a = makeEl("span", "rf-bar-me");
-    a.style.width = `${(P.talk / total) * 100}%`;
-    const b = makeEl("span", "rf-bar-other");
-    b.style.width = `${(O.talk / total) * 100}%`;
-    bar.append(a, b);
-    shareCard.insertBefore(bar, shareCard.children[2]);
+  container.appendChild(who);
+  if (view.partial || !analysis.hasObservations) {
+    container.appendChild(makeEl("p", "notice-inline", "이번에는 AI 관찰을 받지 못해 브라우저가 계산한 지표만 보여 드려요."));
   }
-  s1.grid.appendChild(shareCard);
-  const lt = time.longTurn;
-  s1.grid.appendChild(
-    card({
-      label: "긴 혼자 말하기",
-      kinds: ["within"],
-      value: lt.lines.length ? `나 ${P.longTurns.length}번 · 상대 ${O?.longTurns.length ?? 0}번` : "-",
-      notes: lt.lines.length
-        ? [
-            `이 대화 발언 길이 상위 10%(${fmtSize(time.basis, lt.cut)} 이상)에 든 발언`,
-            lt.longest ? `가장 긴 것 ${fmtSize(time.basis, lt.longest.size)} · ${lt.longest.speaker === me ? "나" : "상대"} · ${at(analysis, lt.longest.line)}` : ""
-          ]
-        : ["발언이 적어 긴 발언을 고르지 않았어요"]
-    })
-  );
-  container.appendChild(s1.sec);
-
-  // 2. 듣는 사람 부담
-  const s2 = section("듣는 사람 부담");
-  if (analysis.hasObservations) s2.sec.insertBefore(confusionMap(analysis, me), s2.grid);
-  s2.grid.appendChild(
-    card({
-      label: "질문 뒤 기다림",
-      kinds: ["event"],
-      value: P.questions ? `${P.keptTalking} / ${P.questions}` : "-",
-      notes: [P.questions ? "상대가 답하기 전에 같은 차례에서 내가 말을 더 이은 질문" : "이번 대화에 내 질문이 없었어요"]
-    })
-  );
-  // 내 지난 기록을 남기지 않으므로 같은 대화의 상대와 견준다.
-  const otherRate = O && Number.isFinite(O.rate) ? O.rate : null;
-  s2.grid.appendChild(
-    card({
-      label: "말 빠르기",
-      kinds: ["within"],
-      value: Number.isFinite(P.rate) ? `초당 ${P.rate.toFixed(1)}음절` : "-",
-      notes: [
-        !Number.isFinite(P.rate)
-          ? "시각을 믿을 수 있는 구간이 부족해 계산하지 않았어요"
-          : otherRate !== null
-            ? `상대 초당 ${otherRate.toFixed(1)}음절${P.rate > otherRate ? "보다 빠름" : P.rate < otherRate ? "보다 느림" : "과 같음"}`
-            : "견줄 상대의 말 빠르기를 계산하지 못했어요",
-        Number.isFinite(P.rate) ? "한글 음절만 세고, 차례 안의 짧은 쉼은 포함해요" : ""
-      ],
-      ref: "참고: 서울 화자 자연 발화는 쉼 포함 초당 약 4.0–4.2음절, 쉼 빼면 약 4.5–4.8음절이에요(세대마다 달라요)."
-    })
-  );
-  if (analysis.hasObservations) {
-    s2.grid.appendChild(
-      card({
-        label: "요지를 앞에 둔 긴 발언",
-        kinds: ["model"],
-        value: P.pointChecked ? `${P.pointFirst} / ${P.pointChecked}` : "-",
-        notes: [P.pointChecked ? "내 긴 혼자 말하기 중 첫 문장에 요지가 나온 것" : "판단할 내 긴 발언이 없었어요"]
-      })
-    );
-    const v = P.vagueRefs[0];
-    s2.grid.appendChild(
-      card({
-        label: "대상이 불분명한 지시어",
-        kinds: ["model"],
-        value: `${P.vagueRefs.length}번`,
-        notes: [v ? `${at(analysis, v.line)} “${shortQuote(v.quote)}”` : "앞에 가리킬 말이 없는 지시어는 없었어요"]
-      })
-    );
-    s2.grid.appendChild(
-      card({
-        label: "상대가 내 말을 되말한 때",
-        kinds: ["model"],
-        value: `${O?.paraphrases ?? 0}번`,
-        notes: ["상대가 내 말을 자기 말로 다시 정리해 이해했는지 확인한 순간"]
-      })
-    );
+  for (const sec of [
+    flowCard(analysis, order),
+    talkCard(analysis, order),
+    rateCard(analysis, order),
+    analysis.hasObservations ? questionCard(analysis, order, roles) : null,
+    analysis.hasObservations ? materialCard(analysis, order) : null
+  ]) {
+    if (sec) container.appendChild(sec);
   }
-  container.appendChild(s2.sec);
-
-  if (!analysis.hasObservations) return;
-
-  // 3. 질문 흐름
-  const s3 = section("질문 흐름");
-  const mine = analysis.questions.filter((q) => q.speaker === me);
-  const stackedLines = new Set(mine.map((q) => q.line).filter((ln, i, arr) => arr.indexOf(ln) !== i));
-  const unanswered = mine.filter((q) => !q.answered);
-  s3.grid.appendChild(
-    card({
-      label: "답을 받은 질문",
-      kinds: ["model"],
-      value: P.questions ? `${P.answered} / ${P.questions}` : "-",
-      notes: [unanswered.length ? `답을 못 받은 ${unanswered.length}개 중 ${unanswered.filter((q) => stackedLines.has(q.line)).length}개는 한 차례에 몰아 물은 질문` : ""]
-    })
+  container.appendChild(
+    makeEl("p", "rv-foot", "시간·빠르기는 받아적기 시각으로 센 값이에요. 구간·질문·재료는 AI가 대본에서 고른 것이라 틀릴 수 있으니 대본에서 확인해 주세요.")
   );
-  s3.grid.appendChild(
-    card({
-      label: "가장 깊이 판 꼬리질문 사슬",
-      kinds: ["event"],
-      value: P.chain.length ? `${P.chain.length}단계` : "-",
-      notes: [P.chain.length > 1 ? P.chain.map((q) => shortQuote(q.quote, 14)).join(" → ") : "상대 답을 받아 이어 물은 질문이 없었어요"]
-    })
-  );
-  s3.grid.appendChild(card({ label: "새 화제를 꺼낸 사람", kinds: ["within"], value: `나 ${P.topicStarts} : 상대 ${O?.topicStarts ?? 0}` }));
-  container.appendChild(s3.sec);
+}
 
-  // 4. 용어 맞추기
-  const s4 = section("용어 맞추기");
-  s4.grid.classList.add("rf-grid-one");
-  const termBox = makeEl("div", "rf-card");
-  const head = makeEl("p", "rf-label", "같은 대상을 부른 이름");
-  head.append(badge("model"), badge("event"));
-  termBox.appendChild(head);
-  if (analysis.terms.length === 0) termBox.appendChild(makeEl("p", "rf-note", "서로 다른 이름으로 부른 대상이 없었어요."));
-  else {
-    const tbl = makeEl("div", "rf-terms");
-    for (const t of analysis.terms) {
-      const nameOf = (sp) => t.names.filter((n) => n.speaker === sp).map((n) => n.name).join(", ") || "-";
-      const row = makeEl("div", `rf-term${t.shared ? "" : " is-apart"}`);
-      row.appendChild(makeEl("span", "", nameOf(me)));
-      row.appendChild(makeEl("span", "rf-term-sign", t.shared ? "=" : "≠"));
-      row.appendChild(makeEl("span", "", `${nameOf(other)}${t.shared ? ` → ${at(analysis, t.sharedFrom)}부터 같은 이름` : " (끝까지)"}`));
-      tbl.appendChild(row);
+/**
+ * 초안 아래 '플랫폼 기준에 닿은 문장'. 모델이 고른 문장 첫머리를 지금 초안 글과 맞춰 보며 그린다(고치면 바로 다시 그림).
+ * criteria: 이 초안의 { specific, constructive, technical } 또는 null(표시를 받지 못함)
+ * analysis·from·to: 비어 있는 기준에 대화 속 재료를 붙일 때 쓴다(구체성·건설성은 보내는 사람의 말, 기술적 정확성은 받는 사람의 설명).
+ */
+export function renderDraftCriteria(container, { criteria, text, analysis = null, from = "", to = "" }) {
+  container.innerHTML = "";
+  if (!String(text || "").trim()) return;
+  const box = makeEl("details", "draft-crit");
+  box.open = true;
+  box.appendChild(makeEl("summary", "", "플랫폼 기준에 닿은 문장"));
+  if (!criteria) {
+    box.appendChild(makeEl("p", "fine", "이번 초안은 기준 표시를 받지 못했어요. ‘초안 다시 쓰기’를 하면 함께 받아요."));
+    container.appendChild(box);
+    return;
+  }
+  for (const key of CRITERIA_KEYS) {
+    const row = makeEl("div", "dc-row");
+    const sentences = [...new Set(criteria[key].map((p) => sentenceForPrefix(text, p)).filter(Boolean))];
+    const label = makeEl("b", "", CRITERIA[key].title);
+    label.appendChild(makeEl("small", "", sentences.length ? `${sentences.length}문장` : "없음"));
+    row.appendChild(label);
+    const body = makeEl("div", "dc-body");
+    if (sentences.length) {
+      for (const s of sentences.slice(0, 2)) body.appendChild(makeEl("p", "", `“${shortQuote(s, 50)}”`));
+      if (sentences.length > 2) body.appendChild(makeEl("p", "dc-more", `외 ${sentences.length - 2}문장`));
+    } else {
+      const who = key === "technical" ? to : from;
+      const found = analysis ? materialsOf(analysis, key, who) : [];
+      const gap = makeEl("p", "dc-gap");
+      if (criteria[key].length) gap.textContent = "초안을 고쳐 표시하던 문장이 바뀌었어요.";
+      else if (found.length) gap.textContent = `대화에서 쓸 재료: “${shortQuote(found[0].quote, 40)}” (${lineTime(analysis, found[0].line)})`;
+      else gap.textContent = "대화에서도 찾지 못했어요. 기억나는 장면이 있으면 직접 한 줄 보태 보세요.";
+      body.appendChild(gap);
     }
-    termBox.appendChild(tbl);
-    termBox.appendChild(makeEl("p", "rf-note", `끝까지 다른 이름으로 부른 대상 ${analysis.terms.filter((t) => !t.shared).length}개 · 이름이 같아도 뜻이 다를 수 있어요`));
+    row.appendChild(body);
+    box.appendChild(row);
   }
-  s4.grid.appendChild(termBox);
-  container.appendChild(s4.sec);
-
-  // 5. 피드백 질
-  const s5 = section("피드백 질");
-  const fbs = analysis.feedbacks.filter((f) => f.speaker === me);
-  const loose = fbs.find((f) => !f.grounded);
-  const act = fbs.find((f) => f.nextAction);
-  s5.grid.appendChild(
-    card({
-      label: "장면을 근거로 든 피드백",
-      kinds: ["model"],
-      value: P.feedbacks ? `${P.grounded} / ${P.feedbacks}` : "-",
-      notes: [P.feedbacks ? (loose ? `근거 없이 끝난 말: “${shortQuote(loose.quote)}”` : "") : "대화 중 내가 한 평가·조언이 없었어요"]
-    })
-  );
-  s5.grid.appendChild(
-    card({
-      label: "다음 행동까지 말한 피드백",
-      kinds: ["model"],
-      value: P.feedbacks ? `${P.nextAction} / ${P.feedbacks}` : "-",
-      notes: [act ? `“${shortQuote(act.quote)}”` : ""]
-    })
-  );
-  container.appendChild(s5.sec);
+  container.appendChild(box);
 }
 
 /**

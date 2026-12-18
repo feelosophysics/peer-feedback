@@ -120,6 +120,37 @@ export function salvageDraftsFromText(rawText) {
   return drafts.length ? { drafts, salvaged: true } : null;
 }
 
+export const CRITERIA_KEYS = ["specific", "constructive", "technical"];
+
+/**
+ * 초안 점검(세 기준을 채우는 문장의 첫머리)을 초안 순서대로 맞춘다.
+ * 모델이 점검을 주지 않았으면(응답이 잘렸거나 예전 결과) null: 화면은 "없음"이 아니라 "표시 못 함"으로 보여 준다.
+ * drafts: normalizeDrafts 결과 · 돌려줌: [{ specific: [첫머리…], constructive, technical }] (초안과 같은 순서)
+ */
+export function normalizeCriteria(rawCriteria, drafts = []) {
+  if (!Array.isArray(rawCriteria)) return null;
+  const label = (v) => String(v || "").replace(/^(?:speaker|화자)\s*(\d+)$/i, "화자$1").trim();
+  const clean = (list) =>
+    (Array.isArray(list) ? list : [])
+      .map((x) => String(x || "").replace(/(?:…|\.\.\.)+\s*$/u, "").replace(/^["“”']+|["“”']+$/g, "").trim())
+      .filter((x) => x.length >= 4);
+  return drafts.map((d, i) => {
+    const raw = rawCriteria.find((c) => label(c?.from) === d.from && label(c?.to) === d.to) || rawCriteria[i] || {};
+    return Object.fromEntries(CRITERIA_KEYS.map((k) => [k, clean(raw[k])]));
+  });
+}
+
+/** 첫머리가 지금 초안에 그대로 있으면 그 문장을, 없으면 null(사용자가 고쳐 사라진 문장). 공백 차이는 무시한다. */
+export function sentenceForPrefix(draftText, prefix) {
+  const text = String(draftText || "");
+  const squash = (s) => s.replace(/\s+/g, "");
+  const want = squash(String(prefix || ""));
+  if (!want) return null;
+  // 줄과 문장 단위로 나눠, 공백을 뺀 문장이 첫머리로 시작하는 것을 찾는다.
+  const sentences = text.split(/\n+/).flatMap((line) => line.replace(/^\s*-\s*/, "").split(/(?<=[.!?。])\s+/)).map((s) => s.trim()).filter(Boolean);
+  return sentences.find((s) => squash(s).startsWith(want)) || sentences.find((s) => squash(s).includes(want)) || null;
+}
+
 /**
  * 모델이 준 초안을 화자 쌍마다 하나로 맞춘다. 두 사람이면 a→b, b→a 순서로 두 개를 돌려준다(없는 쪽은 빈 글).
  * speakers: 대본에 나온 화자 라벨(앞의 두 사람만 씀)
