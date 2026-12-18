@@ -84,10 +84,7 @@ function flowCard(analysis, order) {
   const { flow, terms } = analysis;
   if (!flow.segments.length && !terms.length) return null;
   const byTime = flow.basis === "time";
-  const sec = card(
-    "대화 흐름",
-    byTime ? `${formatDuration(flow.total)} 동안 무슨 이야기를 했는지예요.` : "무슨 이야기를 했는지예요(말한 글자 수로 나눴어요)."
-  );
+  const sec = card("대화 흐름", byTime ? "" : "말한 글자 수로 나눴어요.");
   if (flow.segments.length) {
     const bar = makeEl("div", "flow-bar");
     bar.setAttribute("role", "img");
@@ -125,7 +122,7 @@ function flowCard(analysis, order) {
   }
   if (terms.length) {
     const box = makeEl("div", "flow-terms");
-    box.appendChild(makeEl("p", "", "대화에 나온 미션 용어 · 테두리가 진한 칩은 누군가 왜·어떻게까지 설명한 용어예요"));
+    box.appendChild(makeEl("p", "", "대화에 나온 미션 용어 · 진한 테두리는 왜·어떻게까지 설명한 용어"));
     for (const t of terms) {
       const chip = makeEl("span", `term-chip${t.explainedBy.length ? " is-explained" : ""}`, t.term);
       const who = t.explainedBy.map((s) => MARK[order.indexOf(s)]).filter(Boolean).join("");
@@ -140,7 +137,7 @@ function flowCard(analysis, order) {
 function talkCard(analysis, order) {
   const { time } = analysis;
   const byTime = time.basis === "time";
-  const sec = card("말한 몫", "한 사람이 오래 말하면 듣는 사람이 따라가기 어려워요.");
+  const sec = card("말한 몫");
   const total = analysis.totalTalk || 1;
   const bar = makeEl("div", "split");
   bar.setAttribute("role", "img");
@@ -207,12 +204,12 @@ function rateCard(analysis, order) {
   const ticks = makeEl("div", "rate-ticks");
   for (const t of [2, 4, 6, 8]) ticks.appendChild(makeEl("span", "", String(t)));
   sec.appendChild(ticks);
-  sec.appendChild(makeEl("p", "rv-ref", "빗금 띠: 서울 화자 자연 발화, 쉼 포함 초당 약 4.0–4.2음절이에요(참고일 뿐 기준이 아니에요)."));
+  sec.appendChild(makeEl("p", "rv-ref", "빗금 띠: 서울 화자 자연 발화(쉼 포함) 초당 약 4.0–4.2음절"));
   return sec;
 }
 
 function questionCard(analysis, order, roles) {
-  const sec = card("질문과 되물음", "질문이 답을 받았는지, 잘 안 들리거나 헷갈려 되물은 때가 있었는지 봐요.");
+  const sec = card("질문과 되물음", "되물음: 잘 안 들리거나 헷갈려 다시 물은 때");
   const pair = makeEl("div", "pair");
   order.forEach((s, i) => {
     const P = analysis.per[s] || {};
@@ -246,7 +243,7 @@ export function materialsOf(analysis, key, speaker) {
 }
 
 function materialCard(analysis, order) {
-  const sec = card("피드백에 쓸 재료", "평가 플랫폼이 피드백을 볼 때 쓰는 세 기준이에요. 대화에서 그 기준을 채울 만한 말을 골랐어요.");
+  const sec = card("피드백에 쓸 재료", "평가 플랫폼의 피드백 품질 기준이에요.");
   for (const key of CRITERIA_KEYS) {
     const box = makeEl("div", "crit");
     const head = makeEl("p", "crit-head");
@@ -285,12 +282,6 @@ export function renderReflectionView(container, view) {
     container.appendChild(makeEl("p", "help-text", "대본에서 두 사람을 찾지 못해 돌아보기를 만들 수 없어요."));
     return;
   }
-  const head = makeEl("div", "rv-head");
-  head.appendChild(makeEl("h2", "", "서로 알아듣기 쉽게 말했을까요?"));
-  head.appendChild(
-    makeEl("p", "", "두 사람을 같은 기준으로 나란히 보여 줘요. 잘하고 못함을 매기지 않고, 대화에서 일어난 일만 세요. 평가자는 질문을, 피평가자는 설명을 더 하게 되니 숫자를 서로 견주지 않아도 돼요.")
-  );
-  container.appendChild(head);
   const who = makeEl("div", "who-row");
   order.forEach((s, i) => {
     const w = makeEl("div", "who");
@@ -313,7 +304,7 @@ export function renderReflectionView(container, view) {
     if (sec) container.appendChild(sec);
   }
   container.appendChild(
-    makeEl("p", "rv-foot", "시간·빠르기는 받아적기 시각으로 센 값이에요. 구간·질문·재료는 AI가 대본에서 고른 것이라 틀릴 수 있으니 대본에서 확인해 주세요.")
+    makeEl("p", "rv-foot", "대화 흐름의 구간, 질문, 재료는 AI가 대본에서 고른 것이라 틀릴 수 있어요.")
   );
 }
 

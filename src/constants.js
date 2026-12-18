@@ -4,9 +4,8 @@ export const DB_VERSION = 5;
 export const STORE_KEPT_AUDIO = "kept_recordings"; // 지금 대화의 녹음(파기하거나 만료될 때까지)
 export const LEGACY_STORES = ["active_chunks", "extracted_notes", "habit_records"];
 
-// 예전 버전이 남긴 저장값. 시작할 때 지우기만 한다(게이트웨이 설정, 기억해 둔 키, Chrome 받아적기 설정, 돌아보기의 '나는' 역할).
-export const LEGACY_LOCAL_KEYS = ["peer_feedback_gateway_base_url", "peer_feedback_key_gateway", "peer_feedback_web_speech", "peer_feedback_my_role"];
-export const TRANSCRIPT_BACKUP_STORAGE = "peer_feedback_transcript_backup_v1"; // 예전 형식(지우기만 함)
+// 예전 버전이 남긴 저장값. 시작할 때 지우기만 한다(게이트웨이 설정, 기억해 둔 키, Chrome 받아적기 설정, 돌아보기의 '나는' 역할, 예전 대본 백업).
+export const LEGACY_LOCAL_KEYS = ["peer_feedback_gateway_base_url", "peer_feedback_key_gateway", "peer_feedback_web_speech", "peer_feedback_my_role", "peer_feedback_transcript_backup_v1"];
 export const SESSION_BACKUP_STORAGE = "peer_feedback_session_v2"; // 조각별 받아적기 진행 상태
 // 공용 PC라 대화 데이터에도 키와 같은 보관 기한을 둔다: { lastActiveAt, endedAt }
 export const DATA_LEASE_STORAGE = "peer_feedback_data_lease_v1";
@@ -19,7 +18,7 @@ export const CHUNK_TIMESLICE_MS = 5000; // 5초마다 녹음 조각을 저장
 export const AUDIO_BITRATE_BPS = 24000; // 24kbps 말소리 녹음 (1시간 약 11MB)
 
 // 긴 녹음은 이 길이마다 독립된 파일(조각)로 나눠 받아적는다. 받아적기 전용 모델은 화자 분리를 켜면 요청당 15분까지라,
-// 녹음 조각(길이+겹침 = 14분)과 불러온 파일의 마지막 조각(길이+겹침×2 = 14분 30초) 모두 15분 안에 들게 정했다.
+// 녹음 조각(길이+겹침 = 14분)이 15분 안에 들고 녹음기 시각 오차에도 여유가 남게 정했다.
 export const SEGMENT_SECONDS = 13 * 60 + 30;
 // 다음 조각은 이만큼 일찍 시작해 경계를 두 조각이 함께 담는다(잘린 발언 보존·화자 라벨 잇기용).
 // 겹친 구간에서 두 사람이 모두 말해야 라벨을 확실히 이을 수 있어 넉넉히 둔다.

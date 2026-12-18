@@ -7,7 +7,6 @@ import {
   findOverlapPairs,
   mergeSegments,
   normalizeForMatch,
-  planSegments,
   sectionNeedsCheck,
   swapSectionLabels,
   textSimilarity
@@ -73,25 +72,6 @@ test("mergeSegments marks sections that need a check: no overlap, a missing segm
   // 구간 ⇄: 그 구간만 화자를 맞바꾼다.
   const swapped = swapSectionLabels(merged.entries, 1);
   assert.deepEqual(swapped.map((e) => e.speaker), ["화자1", "화자2", "화자2", "화자2"]);
-});
-
-test("planSegments overlaps the next segment and folds a very short tail into the last one", () => {
-  assert.deepEqual(planSegments(600), [{ index: 0, startSec: 0, endSec: 600 }]);
-  const two = planSegments(1800, { segmentSec: 1200, overlapSec: 20 });
-  assert.deepEqual(two, [
-    { index: 0, startSec: 0, endSec: 1200 },
-    { index: 1, startSec: 1180, endSec: 1800 }
-  ]);
-  const tail = planSegments(2410, { segmentSec: 1200, overlapSec: 20 });
-  assert.equal(tail.length, 2);
-  assert.equal(tail[1].endSec, 2410);
-  // 2시간 녹음: 받아적기 9번 + 초안·분석 1번
-  assert.equal(planSegments(7200).length, 9);
-  assert.equal(estimateCallCount(9), 10);
-  // 받아적기 전용 모델은 화자 분리를 켜면 요청당 15분까지라, 어떤 길이든 조각이 900초를 넘지 않는다.
-  for (let total = 60; total <= 4 * 3600; total += 7) {
-    for (const p of planSegments(total)) assert.ok(p.endSec - p.startSec <= 900, `${total}초 녹음의 조각 ${p.index}`);
-  }
 });
 
 test("transcribeSegments skips done segments, keeps going after a failure, and passes the previous lines", async () => {

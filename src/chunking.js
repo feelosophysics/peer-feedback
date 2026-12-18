@@ -2,7 +2,7 @@
 // 조각 i+1은 조각 i의 끝 약 30초를 함께 담는다. 그 겹친 구간의 단어 시각(없으면 글)을 맞춰 보고
 // - 다음 조각의 화자 라벨을 앞 조각의 라벨로 맞추고(화자1·2가 뒤바뀌어 나와도 바로잡음)
 // - 두 번 적힌 줄은 한 번만 남긴다(경계에서 잘린 쪽보다 온전한 쪽을 남김).
-import { SEGMENT_OVERLAP_SECONDS, SEGMENT_SECONDS } from "./constants.js";
+import { SEGMENT_OVERLAP_SECONDS } from "./constants.js";
 
 const HEAD_TAIL_LINES = 15; // 겹침을 찾아볼 앞 조각 끝·다음 조각 앞의 줄 수
 const MATCH_THRESHOLD = 0.6;
@@ -327,27 +327,6 @@ export function swapSectionLabels(entries, section, [a, b] = ["화자1", "화자
     if (e.speaker === b) return { ...e, speaker: a };
     return e;
   });
-}
-
-/**
- * 길이(초)를 받아적기 조각 구간으로 나눈다. 다음 조각은 겹침만큼 일찍 시작한다.
- * 마지막 조각이 겹침보다 짧게 남으면 앞 조각에 붙인다.
- */
-export function planSegments(durationSec, { segmentSec = SEGMENT_SECONDS, overlapSec = SEGMENT_OVERLAP_SECONDS } = {}) {
-  const total = Math.max(0, Number(durationSec) || 0);
-  if (total <= segmentSec + overlapSec) return [{ index: 0, startSec: 0, endSec: total }];
-  const out = [];
-  for (let k = 0; ; k++) {
-    const startSec = k === 0 ? 0 : k * segmentSec - overlapSec;
-    const endSec = Math.min(total, (k + 1) * segmentSec);
-    out.push({ index: k, startSec, endSec });
-    if (endSec >= total) break;
-    if (total - endSec <= overlapSec) {
-      out[out.length - 1].endSec = total;
-      break;
-    }
-  }
-  return out;
 }
 
 /** 처리 전 예고할 호출 수: 조각마다 받아적기 1회 + 초안·분석 1회 */

@@ -5,7 +5,6 @@
 // 모두 순수 함수라 DOM 없이 테스트할 수 있다.
 import { TRANSCRIBE_MODEL } from "./constants.js";
 
-export const ROLE_NAMES = ["평가자", "피평가자"];
 /** 긴 혼자 말하기: 이 대화 발언 길이의 상위 몇 %인가(경계 초는 대화마다 달라진다) */
 export const LONG_TURN_TOP = 0.1;
 /** 상위 10%를 가르려면 발언이 이만큼은 있어야 한다(그보다 적으면 긴 발언을 고르지 않음) */

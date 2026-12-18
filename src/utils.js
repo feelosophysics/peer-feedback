@@ -50,27 +50,6 @@ export function isGeminiBaseUrl(baseUrl) {
   }
 }
 
-export function parseGeminiVersion(modelId) {
-  const clean = String(modelId || "").replace(/^models\//, "");
-  const match = clean.match(/^gemini-(\d+)(?:\.(\d+))?/i);
-  if (!match) return null;
-  const major = Number.parseInt(match[1], 10);
-  const minor = match[2] !== undefined ? Number.parseInt(match[2], 10) : 0;
-  return { major, minor, id: clean };
-}
-
-export function isChatModelAllowed(id) {
-  if (!id) return false;
-  // 녹음·글 생성(generateContent)용이 아닌 모델은 뺀다.
-  if (/tts|image|imagen|veo|sora|embedding|whisper|moderation|realtime|audio|babbage|davinci|transcribe|search|computer-use/i.test(id)) {
-    return false;
-  }
-  const gemVer = parseGeminiVersion(id);
-  if (gemVer && gemVer.major < 3) return false;
-  if (/^claude-3/i.test(id) || /^gpt-[34]/i.test(id)) return false;
-  return true;
-}
-
 export function normalizeAudioMimeType(mime) {
   const base = String(mime || "").split(";")[0].trim().toLowerCase();
   if (!base) return "audio/webm";

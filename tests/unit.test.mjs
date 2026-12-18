@@ -6,10 +6,8 @@ import {
   formatBytes,
   formatDuration,
   formatMMSS,
-  isChatModelAllowed,
   isNetworkOrCorsError,
   normalizeAudioMimeType,
-  parseGeminiVersion,
   parseModelJson,
   sanitizeDraftText
 } from "../src/utils.js";
@@ -27,24 +25,6 @@ import {
 import { groupKeptSegments, recordingFileName, summarizeKeptChunks } from "../src/storage.js";
 import { formatClock, parseClock, parseLabeledTranscript } from "../src/transcript.js";
 import { createSpeechController } from "../src/speech.js";
-import { numberTranscriptLines, splitTranscriptLines } from "../src/metrics.js";
-
-test("model filtering excludes legacy <= 2.5 and non-chat models", () => {
-  assert.deepEqual(parseGeminiVersion("models/gemini-3.1-pro"), { major: 3, minor: 1, id: "gemini-3.1-pro" });
-  assert.equal(isChatModelAllowed("gemini-3-flash"), true);
-  assert.equal(isChatModelAllowed("claude-sonnet-4"), true);
-  assert.equal(isChatModelAllowed("gpt-5.4-mini"), true);
-
-  assert.equal(isChatModelAllowed("gemini-2.5-flash"), false);
-  assert.equal(isChatModelAllowed("gemini-2.0-pro"), false);
-  assert.equal(isChatModelAllowed("claude-3-5-sonnet"), false);
-  assert.equal(isChatModelAllowed("gpt-4o"), false);
-  assert.equal(isChatModelAllowed("whisper-1"), false);
-  assert.equal(isChatModelAllowed("gpt-image-1"), false);
-  assert.equal(isChatModelAllowed("babbage-002"), false);
-  assert.equal(isChatModelAllowed("davinci-002"), false);
-  assert.equal(isChatModelAllowed("gpt-4o-mini-transcribe"), false);
-});
 
 test("parseModelJson handles raw JSON, fenced code blocks, and wrapped prose", () => {
   assert.deepEqual(parseModelJson('{"a":1}'), { a: 1 });
@@ -68,8 +48,8 @@ test("error helpers and formatters behave consistently", () => {
 
 test("drafts default to a factual tone and an unpadded length capped at 1800 chars", () => {
   const { system } = buildFullAnalysisPrompt({ numberedTranscript: "[1] 화자1: 안녕하세요" });
-  assert.match(system, /감상이 아니라 사실을 씁니다/);
-  assert.match(system, /그 사실에 기대어 솔직하게 감탄해도 됩니다/);
+  assert.match(system, /대본에 없는 내용은 쓰지 않습니다/);
+  assert.match(system, /정중한 해요체로 씁니다\./);
   assert.match(system, /분량을 채우지 않습니다/);
   assert.match(system, /공백 포함 1800자를 넘지 않게/);
   assert.doesNotMatch(system, /\[사용자 요청/); // 처음 분석에는 자유 요청이 없다
@@ -250,12 +230,6 @@ test("createSpeechController recovers from InvalidStateError on restart, backs o
     if (prevWindow === undefined) delete globalThis.window;
     else globalThis.window = prevWindow;
   }
-});
-
-test("transcript lines are split and numbered for the model", () => {
-  const lines = splitTranscriptLines("  첫 줄 \n\n둘째 줄\n셋째 줄\n");
-  assert.deepEqual(lines, ["첫 줄", "둘째 줄", "셋째 줄"]);
-  assert.equal(numberTranscriptLines(lines), "[1] 첫 줄\n[2] 둘째 줄\n[3] 셋째 줄");
 });
 
 test("createSpeechController reports elapsed seconds with each finalized result", () => {
@@ -453,9 +427,9 @@ function makeFakeStorage() {
 }
 
 test("key QR payload round-trips and rejects other QR codes", () => {
-  const payload = buildKeyQrPayload({ baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", apiKey: "AIza-test-0000" });
+  const payload = buildKeyQrPayload({ baseUrl: "https://generativelanguage.googleapis.com", apiKey: "AIza-test-0000" });
   assert.deepEqual(parseKeyQrPayload(payload), {
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    baseUrl: "https://generativelanguage.googleapis.com",
     apiKey: "AIza-test-0000"
   });
   assert.equal(parseKeyQrPayload("https://example.com"), null); // 일반 웹 주소 QR
@@ -470,14 +444,14 @@ test("QR key session stores only in the given storage and expires after idle tim
   const storage = makeFakeStorage();
   const session = createQrKeySession({ storage, now: () => clock, idleMs: 30 * 60 * 1000 });
 
-  session.save({ baseUrl: "https://api.example.com", apiKey: "sk-test" });
+  session.save({ baseUrl: "https://generativelanguage.googleapis.com", apiKey: "AIza-test-0000" });
   assert.equal(storage.map.size, 1);
   assert.ok(storage.map.has(QR_KEY_SESSION_STORAGE));
-  assert.equal(session.load().apiKey, "sk-test");
+  assert.equal(session.load().apiKey, "AIza-test-0000");
 
   // 29분 뒤 사용 → 만료 시각이 다시 30분 뒤로 밀린다
   clock += 29 * 60 * 1000;
-  assert.equal(session.touch().apiKey, "sk-test");
+  assert.equal(session.touch().apiKey, "AIza-test-0000");
   assert.equal(session.remainingMs(), 30 * 60 * 1000);
 
   // 그 뒤 30분 동안 쓰지 않으면 지운다
@@ -492,13 +466,13 @@ test("QR key session removes the key 5 hours after receiving it even while in us
   let clock = 1_000_000;
   const storage = makeFakeStorage();
   const session = createQrKeySession({ storage, now: () => clock });
-  session.save({ baseUrl: "https://api.example.com", apiKey: "sk-test" });
+  session.save({ baseUrl: "https://generativelanguage.googleapis.com", apiKey: "AIza-test-0000" });
   assert.equal(session.hardExpiresAt(), 1_000_000 + 5 * 60 * 60 * 1000);
 
   // 10분마다 계속 써도 받은 지 5시간이 되기 전까지만 산다
   for (let i = 0; i < 29; i += 1) {
     clock += 10 * 60 * 1000;
-    assert.equal(session.touch().apiKey, "sk-test");
+    assert.equal(session.touch().apiKey, "AIza-test-0000");
   }
   // 4시간 50분 시점: 미사용 기한(30분 뒤)보다 최대 보관 기한(10분 뒤)이 먼저 온다
   assert.equal(session.remainingMs(), 10 * 60 * 1000);
@@ -512,7 +486,7 @@ test("QR key session survives its hard limit while recording, then ends within t
   const MIN = 60 * 1000;
   let clock = 1_000_000;
   const session = createQrKeySession({ storage: makeFakeStorage(), now: () => clock });
-  session.save({ baseUrl: "https://api.example.com", apiKey: "sk-test" });
+  session.save({ baseUrl: "https://generativelanguage.googleapis.com", apiKey: "AIza-test-0000" });
 
   // 4시간 55분째에 시작한 1시간짜리 녹음: 5시간을 넘겨도 키가 살아 있다
   for (let m = 0; m < 295; m += 5) {
@@ -520,10 +494,10 @@ test("QR key session survives its hard limit while recording, then ends within t
     session.touch();
   }
   for (let m = 0; m < 60; m += 1) {
-    assert.equal(session.touchWhileWorking()?.apiKey, "sk-test");
+    assert.equal(session.touchWhileWorking()?.apiKey, "AIza-test-0000");
     clock += MIN;
   }
-  assert.equal(session.load()?.apiKey, "sk-test");
+  assert.equal(session.load()?.apiKey, "AIza-test-0000");
 
   // 녹음이 끝나면 화면을 계속 써도 30분 안에 지운다
   for (let m = 0; m < 29; m += 1) {
@@ -536,7 +510,7 @@ test("QR key session survives its hard limit while recording, then ends within t
 test("working does not shorten the hard limit of a fresh key", () => {
   let clock = 1_000_000;
   const session = createQrKeySession({ storage: makeFakeStorage(), now: () => clock });
-  session.save({ baseUrl: "https://api.example.com", apiKey: "sk-test" });
+  session.save({ baseUrl: "https://generativelanguage.googleapis.com", apiKey: "AIza-test-0000" });
   const before = session.hardExpiresAt();
   clock += 60 * 1000;
   session.touchWhileWorking();
@@ -545,7 +519,7 @@ test("working does not shorten the hard limit of a fresh key", () => {
 
 test("QR key session treats an old record without receivedAt as expired", () => {
   const storage = makeFakeStorage();
-  storage.setItem(QR_KEY_SESSION_STORAGE, JSON.stringify({ baseUrl: "https://api.example.com", apiKey: "sk-test", lastUsedAt: 1_800_000_000_000 }));
+  storage.setItem(QR_KEY_SESSION_STORAGE, JSON.stringify({ baseUrl: "https://generativelanguage.googleapis.com", apiKey: "AIza-test-0000", lastUsedAt: 1_800_000_000_000 }));
   const session = createQrKeySession({ storage, now: () => 1_800_000_000_000 });
   assert.equal(session.load(), null);
   assert.equal(storage.map.size, 0);
@@ -554,7 +528,7 @@ test("QR key session treats an old record without receivedAt as expired", () => 
 test("QR key session clear() removes the key immediately and tolerates broken records", () => {
   const storage = makeFakeStorage();
   const session = createQrKeySession({ storage, now: () => 5 });
-  session.save({ baseUrl: "https://api.example.com", apiKey: "sk-test" });
+  session.save({ baseUrl: "https://generativelanguage.googleapis.com", apiKey: "AIza-test-0000" });
   session.clear();
   assert.equal(storage.map.size, 0);
   assert.equal(session.load(), null);
@@ -570,7 +544,7 @@ test("QR key session module never touches localStorage", () => {
   globalThis.localStorage = local;
   try {
     const session = createQrKeySession({ storage: makeFakeStorage() });
-    session.save({ baseUrl: "https://api.example.com", apiKey: "sk-test" });
+    session.save({ baseUrl: "https://generativelanguage.googleapis.com", apiKey: "AIza-test-0000" });
     session.touch();
     session.clear();
     assert.equal(local.map.size, 0);

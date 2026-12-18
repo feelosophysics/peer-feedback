@@ -167,7 +167,6 @@ function createAppServer() {
     if (
       pathname.startsWith("/.") ||
       pathname === "/server.mjs" ||
-      pathname === "/server.py" ||
       pathname === "/README.md" ||
       pathname.startsWith("/tests/")
     ) {

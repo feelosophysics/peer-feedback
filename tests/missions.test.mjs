@@ -57,7 +57,7 @@ test("transcription prompt adds the glossary only when a mission is chosen, with
 test("analysis and web prompts use the mission for relation and spelling, not as draft material", () => {
   const full = buildFullAnalysisPrompt({ numberedTranscript: "[1] 캐니로 엣지를 찾았어요", mission: sample });
   assert.match(full.system, /\[미션 참고 쓰는 법\]/);
-  assert.match(full.system, /대화에 나오지 않은 용어·개념은 포인트와 초안에 넣지 않습니다/);
+  assert.match(full.system, /대화에 나오지 않은 용어·개념은 초안에 넣지 않습니다/);
   assert.match(full.user, /\[미션 참고 — A3-1/);
   assert.doesNotMatch(buildFullAnalysisPrompt({ numberedTranscript: "[1] 안녕" }).system, /미션 참고 쓰는 법/);
 

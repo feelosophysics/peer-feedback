@@ -10,7 +10,6 @@ import {
   createCallPacer,
   extractGeminiText,
   geminiModelCandidates,
-  pickGeminiModels,
   prepareGeminiAudio,
   prepareInlineAudio,
   resetThinkingRejections
@@ -32,12 +31,12 @@ function textReply(text, finishReason = "STOP") {
 }
 
 test("isGeminiBaseUrl recognizes the official host only, and providerOf picks the path", () => {
-  assert.equal(isGeminiBaseUrl("https://generativelanguage.googleapis.com/v1beta/openai"), true);
+  assert.equal(isGeminiBaseUrl("https://generativelanguage.googleapis.com"), true);
   assert.equal(isGeminiBaseUrl("generativelanguage.googleapis.com"), true);
   assert.equal(isGeminiBaseUrl("https://api.example.com"), false);
   assert.equal(isGeminiBaseUrl(""), false);
 
-  const gemini = { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", apiKey: "k" };
+  const gemini = { baseUrl: "https://generativelanguage.googleapis.com", apiKey: "k" };
   assert.equal(providerOf(gemini), "gemini");
   assert.equal(canTranscribeAudio(gemini), true);
   assert.equal(providerOf({ baseUrl: "https://api.example.com", apiKey: "k" }), "none");
@@ -72,37 +71,10 @@ test("extractGeminiText skips thought parts and explains blocked or empty replie
   assert.throws(() => extractGeminiText({ candidates: [{ content: { parts: [] }, finishReason: "MAX_TOKENS" }] }), /MAX_TOKENS/);
 });
 
-test("pickGeminiModels puts the auto models first, then newer versions, and drops live/translate/transcribe/tts", () => {
-  const gen = ["generateContent"];
-  const picked = pickGeminiModels([
-    { name: "models/gemini-2.5-flash", supportedGenerationMethods: gen },
-    { name: "models/gemini-3.5-flash-lite", supportedGenerationMethods: gen },
-    { name: "models/gemini-3.8-flash", supportedGenerationMethods: gen },
-    { name: "models/gemini-4-neon", supportedGenerationMethods: gen },
-    { name: "models/gemini-3.1-pro-preview", supportedGenerationMethods: gen },
-    { name: "models/gemini-4-hydrogen", supportedGenerationMethods: gen },
-    { name: "models/gemini-4-live", supportedGenerationMethods: gen },
-    { name: "models/gemini-4-live-translate", supportedGenerationMethods: gen },
-    { name: "models/gemini-3.5-transcribe", supportedGenerationMethods: gen },
-    { name: "models/gemini-3.1-flash-tts-preview", supportedGenerationMethods: gen },
-    { name: "models/gemini-embedding-001", supportedGenerationMethods: ["embedContent"] },
-    { name: "models/gemini-nano-banana-2.1", supportedGenerationMethods: gen },
-    { name: "models/gemini-3.1-flash-image", supportedGenerationMethods: gen },
-    { name: "models/gemini-omni-1.2-flash", supportedGenerationMethods: gen },
-    { name: "models/gemini-robotics-er-2-preview", supportedGenerationMethods: gen },
-    { name: "models/gemini-decision-1", supportedGenerationMethods: gen },
-    { name: "models/gemini-3.8-live-extended-thinking", supportedGenerationMethods: gen }
-  ]);
-  assert.deepEqual(picked, ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-4-neon", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"]);
-});
-
-test("geminiModelCandidates: auto uses the newest-first chain for each task; a chosen model is used alone", () => {
+test("geminiModelCandidates uses the newest-first chain for each task", () => {
   // 받아적기 순서는 전용 모델이 실패했을 때의 대체 순서라 초안·분석 1순위(Hydrogen)를 맨 뒤에 둔다.
   assert.deepEqual(geminiModelCandidates({ task: "transcribe" }), ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-4-hydrogen"]);
   assert.deepEqual(geminiModelCandidates({}), ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"]);
-  assert.deepEqual(geminiModelCandidates({ selectedModel: "gemini-4-neon", task: "transcribe" }), ["gemini-4-neon"]);
-  assert.deepEqual(geminiModelCandidates({ selectedModel: "__custom__", customModel: "models/x" }), ["x"]);
-  assert.throws(() => geminiModelCandidates({ selectedModel: "__custom__", customModel: " " }));
 });
 
 test("callGeminiWithFallback moves on after 404 or an exhausted retry, and stops on key errors", async () => {

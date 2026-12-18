@@ -40,11 +40,10 @@ const drafts = [
 
 const hashOf = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
-test("the default tone says what to do instead of listing what to avoid", () => {
-  assert.equal(
-    DEFAULT_TONE_INSTRUCTION,
-    "정중한 해요체로 씁니다. 사실을 중심에 두고, 실제로 인상 깊었던 대목에서는 그 사실에 기대어 솔직하게 감탄해도 됩니다. 감탄은 꼭 필요한 한두 곳에 담백하게 둡니다."
-  );
+test("the default tone only sets the register; facts are left to the draft rules", () => {
+  assert.equal(DEFAULT_TONE_INSTRUCTION, "정중한 해요체로 씁니다.");
+  // 감상·감탄을 허용하거나 막는 문장도, 한 줄로 같은 분량 강제도 두지 않는다
+  assert.doesNotMatch(DRAFT_RULES_BODY, /감탄|감상이 아니라|한 줄로 (정확히 )?씁니다/);
 });
 
 test("the default rules keep the fact rule and drop the lists of banned phrases", () => {
@@ -55,14 +54,14 @@ test("the default rules keep the fact rule and drop the lists of banned phrases"
 });
 
 test("with no edits every builder sends the default text unchanged", () => {
-  // 2026-12-18에 세 기준·아쉬운 점 규칙과 초안 점검을 넣고 쓰지 않는 관찰을 뺀 뒤의 출력에서 뜬 해시다. 지시문을 일부러 바꿨다면 이 값을 새로 떠서 고친다.
+  // 2026-12-18에 말투를 한 문장으로 줄이고 감상·한 줄 규칙을 뺀 뒤의 출력에서 뜬 해시다. 지시문을 일부러 바꿨다면 이 값을 새로 떠서 고친다.
   const before = {
-    fullDefault: "8acfd8abefc626f9",
-    fullAll: "f3ef403e4cfb9717",
-    refineRequest: "c1034544aabfae13",
-    refinePlain: "368ea5f3e55ec061",
-    web: "9cefdeab9e2d2f9c",
-    webPlain: "01a8e977b8b38a3e"
+    fullDefault: "93d95ea5ff37bef1",
+    fullAll: "447f72eb4f393a43",
+    refineRequest: "117c923e02836d1b",
+    refinePlain: "b33f46755b1880c7",
+    web: "9a487aa307540bd4",
+    webPlain: "b13c99d044cee3b4"
   };
   const now = {
     fullDefault: buildFullAnalysisPrompt({ numberedTranscript: transcript }).system,
@@ -131,7 +130,7 @@ test("edits reach the full, refine and web prompts, and nothing else", () => {
     assert.ok(text.includes(`${DRAFT_RULES_HEADING}\n- 내 규칙 하나만 씁니다.\n- 말투·표현`));
     assert.ok(text.includes(`${DRAFT_FORMAT_EXAMPLE_HEADING}\n내 형식 예시`));
     assert.doesNotMatch(text, /정중한 해요체/);
-    assert.doesNotMatch(text, /감상이 아니라 사실을 씁니다/);
+    assert.doesNotMatch(text, /확신할 수 없는 설명은 쓰지 않습니다/);
     assert.doesNotMatch(text, /캐시 미션 설명 잘 들었어요/);
     // 잠근 구역은 그대로다
     assert.match(text, /공백 포함 1800자를 넘지 않게/);
@@ -139,7 +138,7 @@ test("edits reach the full, refine and web prompts, and nothing else", () => {
   }
   // 한 구역만 고치면 나머지는 기본 글
   const toneOnly = buildFullAnalysisPrompt({ numberedTranscript: transcript, edits: { tone: "반말" } }).system;
-  assert.match(toneOnly, /감상이 아니라 사실을 씁니다/);
+  assert.match(toneOnly, /확신할 수 없는 설명은 쓰지 않습니다/);
   assert.match(toneOnly, /캐시 미션 설명 잘 들었어요/);
   // 다시 쓰기의 자유 요청은 고친 말투보다 앞선다
   assert.match(refine, /\[사용자 요청\]을 따릅니다\. 요청이 말투를 정하지 않으면 다음 기본 말투로 씁니다\. 반말로 편하게 씁니다\./);

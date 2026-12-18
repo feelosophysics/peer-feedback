@@ -895,12 +895,10 @@ function renderRoleLabels() {
   const [a, b] = state.job.result.drafts;
   el.draftTitleA.textContent = `${roleOf(a.from)} → ${roleOf(a.to)} (${a.from} → ${a.to})`;
   el.draftTitleB.textContent = `${roleOf(b.from)} → ${roleOf(b.to)} (${b.from} → ${b.to})`;
-  const line = (label) => {
-    const info = state.view.roles[label];
-    return `${label}: ${info?.role || "역할 모름"}${info?.quote ? ` — 근거 “${info.quote}”` : ""}`;
-  };
-  el.roleLineA.textContent = line(a.from);
-  el.roleLineB.textContent = line(b.from);
+  const roles = state.view.roles;
+  el.roleSummary.textContent = [a.from, b.from].map((label) => `${label} ${roles[label]?.role || "역할 모름"}`).join(" · ");
+  const quotes = [a.from, b.from].filter((label) => roles[label]?.quote).map((label) => `${label} “${roles[label].quote}”`);
+  el.roleEvidence.textContent = quotes.length ? `근거: ${quotes.join(" · ")}` : "";
 }
 
 function renderReflection() {

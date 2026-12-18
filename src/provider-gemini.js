@@ -10,13 +10,7 @@ import {
 import { classifyLimitError } from "./model-limits.js";
 import { usageOfGenerate } from "./timing.js";
 import { blobToBase64 } from "./audio.js";
-import {
-  formatBytes,
-  isChatModelAllowed,
-  isNetworkOrCorsError,
-  normalizeAudioMimeType,
-  parseGeminiVersion
-} from "./utils.js";
+import { formatBytes, isNetworkOrCorsError, normalizeAudioMimeType } from "./utils.js";
 
 export const GEMINI_API_ROOT = "https://generativelanguage.googleapis.com/v1beta";
 
@@ -57,54 +51,9 @@ export function extractGeminiText(json) {
   return { text, finishReason };
 }
 
-/**
- * 고급 설정의 전체 목록용: 녹음과 글을 generateContent로 처리할 수 있는 Gemini 3 이상 모델만 고른다.
- * 실시간(live)·번역·받아적기 전용·음성 합성 모델은 뺀다. 자동 모델을 맨 앞에, 나머지는 새 버전부터 놓는다.
- */
-export function pickGeminiModels(rawModels = []) {
-  const ids = rawModels
-    .filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes("generateContent"))
-    .map((m) => String(m.name || m.id || "").replace(/^models\//, ""))
-    // "gemini-<버전>-…" 형태의 범용 모델만 남긴다. 버전 없이 이름이 붙는 전용 모델
-    // (gemini-nano-banana-*, gemini-omni-*, gemini-robotics-*, gemini-decision-* 등)과 이미지 모델은 뺀다.
-    .filter(
-      (id) =>
-        /^gemini-\d+(\.\d+)?-/i.test(id) &&
-        isChatModelAllowed(id) &&
-        !/live|translate|thinking-exp|learnlm|image|robotics|omni/i.test(id)
-    );
-  const autoList = [...new Set([...GEMINI_ANALYSIS_MODELS, ...GEMINI_TRANSCRIBE_MODELS])];
-  const autoRank = (id) => {
-    const i = autoList.indexOf(id);
-    return i < 0 ? autoList.length : i;
-  };
-  const version = (id) => {
-    const v = parseGeminiVersion(id);
-    return v ? v.major * 100 + v.minor : 0;
-  };
-  return Array.from(new Set(ids)).sort(
-    (a, b) =>
-      autoRank(a) - autoRank(b) ||
-      version(b) - version(a) ||
-      Number(/preview|exp/i.test(a)) - Number(/preview|exp/i.test(b)) ||
-      a.localeCompare(b)
-  );
-}
-
-/**
- * 자동이면 작업(task: "transcribe" | "analysis")에 맞는 모델 순서를, 직접 고른 모델이면 그 모델만 쓴다
- * (다른 체급으로 몰래 바꾸지 않는다).
- */
-export function geminiModelCandidates({ selectedModel = "auto", customModel = "", task = "analysis" } = {}) {
-  if (selectedModel === "__custom__") {
-    const custom = String(customModel || "").trim().replace(/^models\//, "");
-    if (!custom) throw new Error("직접 입력할 모델 ID를 적어주세요.");
-    return [custom];
-  }
-  if (!selectedModel || selectedModel === "auto") {
-    return [...(task === "transcribe" ? GEMINI_TRANSCRIBE_MODELS : GEMINI_ANALYSIS_MODELS)];
-  }
-  return [selectedModel];
+/** 작업(task: "transcribe" | "analysis")에 맞는 모델 순서 */
+export function geminiModelCandidates({ task = "analysis" } = {}) {
+  return [...(task === "transcribe" ? GEMINI_TRANSCRIBE_MODELS : GEMINI_ANALYSIS_MODELS)];
 }
 
 async function readError(res) {
@@ -177,15 +126,6 @@ function friendlyGeminiError(err) {
     return new Error(`Gemini에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요. (${err.message})`);
   }
   return err;
-}
-
-export async function listGeminiModels({ apiKey, fetchImpl = fetch }) {
-  const res = await fetchImpl(`${GEMINI_API_ROOT}/models?pageSize=200`, {
-    headers: { "x-goog-api-key": apiKey }
-  });
-  if (!res.ok) throw friendlyGeminiError(await readError(res));
-  const data = await res.json();
-  return pickGeminiModels(data.models || []);
 }
 
 /**

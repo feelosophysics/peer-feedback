@@ -144,12 +144,10 @@ test("server.mjs serves static ES modules and blocks path traversal", async (t) 
 
     const forbiddenFiles = [
       "/server.mjs",
-      "/server.py",
       "/README.md",
       "/tests/unit.test.mjs",
       "/.gitignore",
-      "/.git/HEAD",
-      "/api/proxy/v1/models"
+      "/.git/HEAD"
     ];
     for (const reqPath of forbiddenFiles) {
       const res = await rawHttpRequest({ port: boundPort, reqPath });

@@ -5,7 +5,6 @@ import {
   LEGACY_STORES,
   SESSION_BACKUP_STORAGE,
   STORE_KEPT_AUDIO,
-  TRANSCRIPT_BACKUP_STORAGE,
   MISSION_PREF_STORAGE
 } from "./constants.js";
 
@@ -174,7 +173,6 @@ export function loadSessionBackup() {
 export function clearSessionBackup() {
   try {
     localStorage.removeItem(SESSION_BACKUP_STORAGE);
-    localStorage.removeItem(TRANSCRIPT_BACKUP_STORAGE); // 예전 형식 백업도 지운다
   } catch {
     // ignore storage errors
   }

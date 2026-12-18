@@ -64,7 +64,7 @@
       </button>
       <p id="consentNote" class="fine center consent-note"></p>
 
-      <!-- AI에게 보내는 지시는 녹음이 끝난 뒤(정리 중·결과 화면)에 보여 준다. 여기서는 고친 지시가 남아 있을 때만 알린다:
+      <!-- AI에게 보내는 지시는 녹음 끝내기 확인창과 결과 화면에 보여 준다. 여기서는 고친 지시가 남아 있을 때만 알린다:
            여러 사람이 쓰는 컴퓨터라 앞사람이 고친 지시가 모르는 사이 쓰이지 않게, QR로 불러온 지시가 들어왔는지 보이게. -->
       <p id="promptEditNote" class="fine center hidden"><b id="promptEditCount"></b>을 쓰고 있어요. 30분 동안 쓰지 않으면 기본으로 돌아가요. <button id="btnPromptEdit" class="btn-link" type="button" data-prompt-open>보기</button></p>
 
@@ -127,15 +127,6 @@
         <div id="currentRecordingBox" class="kept-audio-list"></div>
       </div>
 
-      <!-- 기다리는 동안 지시를 고치면 첫 초안부터 반영된다. 미션 줄처럼 테두리 있는 칸만 눌리고, 창이 열리는 단추라 ›를 쓴다 -->
-      <div class="list-card">
-        <div class="list-row is-static">
-          <span>AI에게 보내는 지시</span>
-          <button id="btnPromptEditProcess" class="row-btn" type="button" aria-haspopup="dialog" data-prompt-open><span data-prompt-value>기본 · 보기</span><i aria-hidden="true">›</i></button>
-        </div>
-      </div>
-      <p class="fine center prompt-wait-note">초안을 쓰기 전에 말투나 규칙을 바꿀 수 있어요. 초안을 쓰기 시작한 뒤에 고치면 결과 화면에서 다시 써야 반영돼요.</p>
-
       <!-- 멈췄을 때(받아적기·초안 실패) 어느 구간에서 얼마나 걸렸는지 -->
       <details id="processTimingCard" class="card fold-card timing-card hidden">
         <summary>처리에 걸린 시간 <span id="processTimingHeadline" class="summary-meta"></span></summary>
@@ -178,6 +169,15 @@
       </section>
 
       <section id="panelDrafts" role="tabpanel" aria-labelledby="tabDrafts">
+        <!-- 역할은 AI가 짐작한 것이라 초안을 읽기 전에 맞는지 보게 한다. 바꾸기는 이름표만 바꾸고 모델을 다시 부르지 않는다 -->
+        <div class="role-strip">
+          <div class="role-strip-text">
+            <p id="roleSummary" class="role-summary">-</p>
+            <p class="fine">AI가 대화를 보고 역할을 짐작했어요. 평가자·피평가자가 반대로 잡혔다면 바꿔 주세요.</p>
+            <p id="roleEvidence" class="fine role-evidence"></p>
+          </div>
+          <button id="btnSwapRoles" class="btn-secondary btn-sm" type="button">바꾸기</button>
+        </div>
         <div class="draft-card">
           <div class="draft-header">
             <h3 id="draftTitleA" class="draft-title">-</h3>
@@ -221,9 +221,7 @@
             <span>AI에게 보내는 지시</span>
             <button id="btnPromptEditRow" class="row-btn" type="button" aria-haspopup="dialog" data-prompt-open><span data-prompt-value>기본 · 보기</span><i aria-hidden="true">›</i></button>
           </div>
-          <button id="btnSwapRoles" class="list-row" type="button" title="이름표만 바꿉니다. 모델을 다시 부르지 않아요."><span>평가자·피평가자가 반대로 잡혔나요?</span><span class="row-value">바꾸기 ›</span></button>
         </div>
-        <div id="roleInfo" class="fine role-info"><div id="roleLineA">-</div><div id="roleLineB">-</div></div>
       </section>
 
       <section id="panelReflection" class="hidden" role="tabpanel" aria-labelledby="tabReflection">
@@ -489,10 +487,18 @@
     <p class="fine">여러 사람이 쓰는 PC라면, GitHub에 로그인한 뒤 꼭 로그아웃해 주세요.</p>
   </dialog>
 
-  <!-- 녹음 끝내기 확인: 실수로 끝내면 되돌릴 수 없고, 곧장 정리(모델 호출)가 시작된다 -->
+  <!-- 녹음 끝내기 확인: 실수로 끝내면 되돌릴 수 없고, 곧장 정리(모델 호출)가 시작된다.
+       녹음 중에 미리 받아적어 끝내면 곧 초안을 쓰기 시작하므로, AI에게 보내는 지시는 여기서 보고 고친다. -->
   <dialog id="stopDialog" class="sheet-dialog" aria-labelledby="stopTitle">
     <h2 id="stopTitle" class="sheet-title">녹음을 끝낼까요?</h2>
     <p class="sheet-sub">끝내면 이어서 녹음할 수 없고, 바로 대화를 정리하기 시작해요.</p>
+    <div class="list-card is-outlined">
+      <div class="list-row is-static">
+        <span>AI에게 보내는 지시</span>
+        <button id="btnPromptEditStop" class="row-btn" type="button" aria-haspopup="dialog" data-prompt-open><span data-prompt-value>기본 · 보기</span><i aria-hidden="true">›</i></button>
+      </div>
+    </div>
+    <p class="fine">초안의 말투나 규칙을 바꾸려면 끝내기 전에 고쳐 주세요.</p>
     <div class="btn-pair">
       <button id="btnStopCancel" class="btn-secondary btn-lg" type="button">계속 녹음</button>
       <button id="btnStopConfirm" class="btn-primary btn-lg" type="button">끝내고 정리</button>

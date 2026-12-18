@@ -166,11 +166,6 @@ export function transcriptToText({ entries = [], sections = [], startedAt = null
   return `${head.join("\n")}\n\n${body.join("\n")}\n`;
 }
 
-/** 대본 보기용 한 줄 형식 */
-export function displayLines(entries) {
-  return entries.map(formatLabeledLine);
-}
-
 function tryParse(text) {
   try {
     return parseModelJson(text);

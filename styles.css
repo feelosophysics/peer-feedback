@@ -180,7 +180,7 @@ button { font-family: inherit; }
 .rec-start:focus-visible .rec-circle { outline: 3px solid var(--primary); outline-offset: 10px; }
 .rec-label { font-size: 18px; font-weight: 700; }
 #btnChangelog { margin-top: 32px; }
-.prompt-wait-note { margin: -8px 8px 16px; }
+.list-card.is-outlined { border: 1px solid var(--border); margin-bottom: 8px; }
 .btn-cta { display: block; width: 100%; height: 60px; border-radius: 16px; font-size: 18px; background: var(--primary); color: #fff; }
 .btn-primary { background: var(--primary); color: #fff; }
 .btn-cta:hover, .btn-primary:hover { background: var(--primary-hover); }
@@ -266,7 +266,12 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
 .chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
 .chip { border: 0; border-radius: 999px; padding: 7px 14px; font-size: 14px; background: #f2f4f6; color: var(--text-muted); cursor: pointer; }
 .chip:hover { background: var(--primary-soft); color: var(--primary); }
-.role-info { margin: -6px 8px 16px; }
+.role-strip { display: flex; align-items: center; gap: 12px; background: var(--surface); border-radius: var(--radius); padding: 14px 18px; margin-bottom: 12px; }
+.role-strip-text { flex: 1; min-width: 0; }
+.role-strip-text p { margin: 0; }
+.role-summary { font-size: 15px; font-weight: 700; }
+.role-evidence { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.role-strip .btn-sm { flex: none; }
 .reflection-body { display: flex; flex-direction: column; }
 .purge-card { margin-top: 28px; border: 1.5px solid #ffd6d9; }
 .purge-card .btn-danger { margin-top: 12px; }
@@ -316,7 +321,6 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
   border: 1.5px solid var(--border); border-radius: 18px; background: var(--surface); text-align: left; font: inherit; color: var(--text); cursor: pointer;
 }
 .option-card:hover { border-color: var(--primary); }
-.option-card.is-recommended { border-color: var(--primary); background: #f5faff; }
 .option-icon { display: grid; place-items: center; flex: none; width: 46px; height: 46px; border-radius: 14px; background: var(--primary-soft); color: var(--primary); font-size: 22px; }
 .option-icon.is-gray { background: #f2f4f6; color: var(--text-sub); }
 .option-text { display: flex; flex-direction: column; gap: 2px; }
@@ -465,9 +469,6 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
    두 사람 색은 적록색약에도 갈리는 파랑·주황이고, 모양(● ▲)·이름·좌우 위치로도 나눈다.
    대화 흐름은 사람 색과 겹치지 않게 회색 명도 + 무늬(단색·빗금·점)로 구간을 나눈다. */
 :root { --pa: #3182f6; --pa-soft: #e8f3ff; --pb: #e07f00; --pb-text: #9a5300; --pb-soft: #fff3e0; }
-.rv-head { margin: 4px 0 14px; }
-.rv-head h2 { margin: 0 0 4px; font-size: 20px; letter-spacing: -0.02em; }
-.rv-head p { margin: 0; font-size: 14px; color: var(--text-sub); }
 .who-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
 .who { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 14px; background: var(--surface); font-size: 15px; font-weight: 700; }
 .who small { font-size: 13px; font-weight: 500; color: var(--text-sub); }
