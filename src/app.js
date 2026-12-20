@@ -47,6 +47,7 @@ import { partialDraftTexts } from "./gemini-race.js";
 import { createLiveTranscriber } from "./live-transcribe.js";
 import { missionVocabulary } from "./provider-transcribe.js";
 import { setupChangelog } from "./changelog-view.js";
+import { ENV_WARNINGS, detectEnvIssue } from "./env-check.js";
 import { renderDraftCriteria, renderReflectionView, renderSegmentList, renderTranscriptView } from "./reflection-view.js";
 import {
   addAuditLog,
@@ -1736,8 +1737,20 @@ function bindEvents() {
   });
 }
 
+/** 폰이나 Chrome이 아닌 브라우저면 첫 화면 맨 위에 경고 한 줄을 띄운다(녹음은 막지 않음). */
+function showEnvNotice() {
+  const issue = detectEnvIssue(navigator);
+  if (!issue) return;
+  const { title, desc } = ENV_WARNINGS[issue];
+  document.getElementById("envNoticeTitle").textContent = title;
+  document.getElementById("envNoticeDesc").textContent = desc;
+  document.getElementById("envNotice").classList.remove("hidden");
+  log(`환경 경고: ${issue}`, "warn");
+}
+
 async function init() {
   clearLegacyLocalKeys();
+  showEnvNotice();
   if (missionPref.isExpired()) missionPref.clear();
   renderMissionOptions(el.missionSelect, MISSIONS, missionPref.get());
   qrKey.restore();

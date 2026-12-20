@@ -28,6 +28,12 @@
 
     <!-- 1. 처음 화면 -->
     <main id="screenHome" class="screen" data-screen="home">
+      <!-- 폰이나 Chrome이 아닌 브라우저로 열었을 때만 보인다 -->
+      <section id="envNotice" class="notice notice-warn hidden" role="note">
+        <p id="envNoticeTitle" class="notice-title"></p>
+        <p id="envNoticeDesc" class="notice-desc"></p>
+      </section>
+
       <!-- 지난 대화 데이터가 이 브라우저에 남아 있을 때 -->
       <section id="resumeBanner" class="notice notice-data hidden" aria-live="polite">
         <p class="notice-title">지난 대화 데이터가 이 브라우저에 남아 있어요</p>
