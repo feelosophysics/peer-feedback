@@ -3,7 +3,7 @@ import { SEGMENT_CONTEXT_LINES, SEGMENT_OVERLAP_SECONDS, TRANSCRIBE_MODEL } from
 import { mergeSegments, sectionNeedsCheck } from "./chunking.js";
 import { formatLabeledLine, parseLabeledTranscript } from "./transcript.js";
 import { buildFullAnalysisPrompt, buildHabitAnalysisPrompt } from "./prompts.js";
-import { normalizeCriteria, normalizeDrafts, parseModelJson, salvageDraftsFromText } from "./utils.js";
+import { gradeDraftAnswer, normalizeCriteria, normalizeDrafts, parseModelJson, salvageDraftsFromText } from "./utils.js";
 
 /** 받아적은 글을 줄로 읽는다. 화자 라벨 형식이 아니면 null */
 export function parseSegmentText(text) {
@@ -23,7 +23,8 @@ export function contextLinesBefore(results, index, count = SEGMENT_CONTEXT_LINES
  * 아직 받아적지 않은(또는 실패한) 조각을 받아적는다. 성공한 조각은 다시 부르지 않는다.
  * 조각 concurrency개를 동시에 보낸다(받아적기 전용 모델은 앞 조각 맥락이 필요 없다).
  * segments: [{ index, startSec, blob }], results: [{ index, startSec, state, modelId, text, entries, error }]
- * transcribe({ blob, previousLines, overlapSec, index }) → { text, modelId, entries? } — entries가 있으면 글을 다시 읽지 않는다.
+ * transcribe({ blob, previousLines, overlapSec, index }) → { text, modelId, entries?, silent? } — entries가 있으면 글을 다시 읽지 않는다.
+ * silent면 말소리가 없는 조각이다: 실패가 아니라 빈 줄로 끝난 것으로 두어 초안 쓰기를 막지 않는다.
  * 한 조각이 실패해도 다른 조각은 계속한다(그 조각만 나중에 다시 받아적을 수 있게).
  * 취소되면 새 조각을 시작하지 않고, 보낸 조각이 모두 멈춘 뒤 AbortError를 던진다.
  * early: 녹음 중에 이미 보낸 조각의 결과 Promise(index → Promise<{ text, modelId, entries }>). 그 조각은 다시 보내지 않고
@@ -51,8 +52,9 @@ export async function transcribeSegments({ segments, results = [], transcribe, o
       const pre = early?.get(seg.index) ? await settleUnlessAborted(early.get(seg.index), signal) : null;
       const res = pre?.value || (await transcribe({ blob: seg.blob, previousLines, overlapSec, index: seg.index }));
       const entries = Array.isArray(res.entries) ? res.entries : parseSegmentText(res.text);
-      if (!entries || entries.length === 0) throw new Error("받아적은 글에서 화자 라벨을 찾지 못했습니다.");
-      Object.assign(cur, { state: "done", modelId: res.modelId, text: res.text, entries });
+      const silent = Boolean(res.silent);
+      if (!silent && (!entries || entries.length === 0)) throw new Error("받아적은 글에서 화자 라벨을 찾지 못했습니다.");
+      Object.assign(cur, { state: "done", modelId: res.modelId, text: res.text, entries: silent ? [] : entries, silent });
     } catch (err) {
       if (err.name === "AbortError") {
         cur.state = "pending";
@@ -104,8 +106,11 @@ export function reconcileSegmentResults(results = [], segments = []) {
  * 조각 결과를 이어 붙인 대본: { entries, sections }.
  * 구간(section)마다 받아적은 모델(modelId)을 붙여, 받아적기 전용 모델이 아닌 구간(화자·시각 짐작)을 화면에 표시할 수 있게 한다.
  */
-export function assembleTranscript(results) {
-  const { entries, sections } = mergeSegments(results.map((r) => ({ index: r.index, startSec: r.startSec, entries: r.state === "done" ? r.entries : null })));
+export function assembleTranscript(results, { team = false } = {}) {
+  const { entries, sections } = mergeSegments(
+    results.map((r) => ({ index: r.index, startSec: r.startSec, entries: r.state === "done" ? r.entries : null })),
+    { team }
+  );
   const modelOf = new Map(results.map((r) => [r.index, r.state === "done" ? r.modelId || "" : ""]));
   return { entries, sections: sections.map((s) => ({ ...s, modelId: modelOf.get(s.index) || "" })) };
 }
@@ -117,13 +122,15 @@ export function numberedTranscriptOf(entries, { unlabeled = false } = {}) {
 
 /**
  * 대본 구간(조각)마다 읽는 사람이 알아야 할 안내. 돌려주는 값: { text, canSwap } | null
- * - 받아적지 못한 구간, 일반 모델이 받아적어 화자·시각이 짐작인 구간, 이음새에서 화자를 확실히 맞추지 못한 구간
+ * - 받아적지 못한 구간, 말소리가 없는 구간, 팀 미션에서 멘토의 말이 없는 구간(team.js), 일반 모델이 받아적어 화자·시각이 짐작인 구간, 이음새에서 화자를 확실히 맞추지 못한 구간
  */
 export function sectionNote(section) {
   if (!section) return null;
   const from = `${Math.round((section.startSec || 0) / 60)}분부터`;
   if (section.missing) return { text: `${from}: 아직 받아적지 못한 구간이에요.`, canSwap: false };
+  if (section.status === "silent") return { text: `${from}: 말소리를 찾지 못해 비워 둔 구간이에요.`, canSwap: false };
   const parts = [];
+  if (section.noMentor) parts.push("멘토로 본 사람의 말이 없어요. 멘토가 말했다면 다른 번호로 적혀 있을 수 있어요");
   if (section.modelId && section.modelId !== TRANSCRIBE_MODEL) parts.push(`일반 모델(${section.modelId})이 받아적어 화자와 시각은 짐작이에요`);
   if (sectionNeedsCheck(section)) {
     parts.push(section.status === "gap" ? "앞 조각을 받아적지 못해 이어진 부분이에요" : "조각 이음새에서 화자를 확실히 맞추지 못한 부분이에요");
@@ -179,17 +186,23 @@ function tryParse(text) {
  * 응답이 길이 한도(MAX_TOKENS)에서 잘렸으면 초안은 살리고, 돌아보기 관찰만 한 번 더 부른다.
  * memo: 사용자가 '초안에 참고'를 켠 메모(초안에만 쓰고, 잘린 뒤의 관찰 전용 호출에는 보내지 않는다)
  * edits: 지시문 창에서 고친 구역(초안 쓰는 법에만 쓰여, 관찰 전용 호출에는 보내지 않는다)
- * generate(prompt) → { text, modelId, finishReason }
+ * generate(prompt, { accept }) → { text, modelId, finishReason } — accept(답)는 여러 모델에 함께 보낼 때 온전한 답을 가리는 데 쓴다.
  * 돌려주는 값: { drafts, criteria(없으면 null), analysisRaw, modelId, calls, partial }
  */
 export async function analyzeConversation({ entries, sections = [], generate, mission = null, unlabeled = false, memo = "", edits = {}, onLog }) {
-  const speakers = [...new Set(entries.map((e) => e.speaker).filter(Boolean))];
+  const team = Boolean(mission?.team);
+  // 팀 미션의 초안은 화자 라벨이 아니라 "멘토"·"팀" 두 값으로 받는다(team.js).
+  const speakers = team ? ["멘토", "팀"] : [...new Set(entries.map((e) => e.speaker).filter(Boolean))];
   const numberedTranscript = numberedTranscriptOf(entries, { unlabeled });
-  const first = await generate(buildFullAnalysisPrompt({ numberedTranscript, mission, unlabeled, memo, edits }));
+  // 한 사람만 말한 대본이면 초안이 하나뿐인 답도 온전한 것으로 본다.
+  const need = !unlabeled && speakers.length < 2 ? 1 : 2;
+  const first = await generate(buildFullAnalysisPrompt({ numberedTranscript, mission, unlabeled, memo, edits, team }), {
+    accept: (res) => gradeDraftAnswer(res, { need })
+  });
   let calls = 1;
   const parsed = first.finishReason === "MAX_TOKENS" ? null : tryParse(first.text);
   if (parsed) {
-    const drafts = normalizeDrafts(parsed.drafts, unlabeled ? ["화자1", "화자2"] : speakers);
+    const drafts = normalizeDrafts(parsed.drafts, unlabeled && !team ? ["화자1", "화자2"] : speakers);
     return {
       drafts,
       criteria: normalizeCriteria(parsed.criteria, drafts),
@@ -205,14 +218,16 @@ export async function analyzeConversation({ entries, sections = [], generate, mi
   calls += 1;
   let analysisRaw = {};
   try {
-    const res = await generate(buildHabitAnalysisPrompt({ numberedTranscript, mission, unlabeled }));
+    const res = await generate(buildHabitAnalysisPrompt({ numberedTranscript, mission, unlabeled, team }), {
+      accept: ({ text }) => ({ ok: Boolean(tryParse(text)), score: 0 })
+    });
     analysisRaw = tryParse(res.text) || {};
     if (!tryParse(res.text)) onLog?.("돌아보기 관찰 응답을 읽지 못했습니다.", "warn");
   } catch (err) {
     onLog?.(`돌아보기 관찰 실패: ${err.message}`, "warn");
   }
   return {
-    drafts: normalizeDrafts(salvaged.drafts, unlabeled ? ["화자1", "화자2"] : speakers),
+    drafts: normalizeDrafts(salvaged.drafts, unlabeled && !team ? ["화자1", "화자2"] : speakers),
     criteria: null,
     analysisRaw,
     modelId: first.modelId,

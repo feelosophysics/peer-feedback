@@ -284,7 +284,7 @@ function materialCard(analysis, order) {
 
 /**
  * 돌아보기 탭 전체를 그린다.
- * view = { analysis(buildAnalysis 결과), roles, partial }
+ * view = { analysis(buildAnalysis 결과), roles, partial, notice(맨 위에 띄울 주의 한 줄) }
  */
 export function renderReflectionView(container, view) {
   container.innerHTML = "";
@@ -302,6 +302,7 @@ export function renderReflectionView(container, view) {
     who.appendChild(w);
   });
   container.appendChild(who);
+  if (view.notice) container.appendChild(makeEl("p", "notice-inline", view.notice));
   if (view.partial || !analysis.hasObservations) {
     container.appendChild(makeEl("p", "notice-inline", "이번에는 AI 관찰을 받지 못해 브라우저가 계산한 지표만 보여 드려요."));
   }
@@ -400,7 +401,7 @@ export function renderSegmentList(container, results = []) {
     const li = makeEl("li", `seg-item is-${r.state}`);
     const from = Math.round((r.startSec || 0) / 60);
     li.appendChild(makeEl("span", "seg-name", `조각 ${r.index + 1}/${results.length} · ${from}분부터`));
-    li.appendChild(makeEl("span", "seg-state", r.state === "done" && r.modelId ? `완료 · ${r.modelId}` : STATE_TEXT[r.state] || r.state));
+    li.appendChild(makeEl("span", "seg-state", r.state === "done" && r.silent ? "완료 · 말소리 없음" : r.state === "done" && r.modelId ? `완료 · ${r.modelId}` : STATE_TEXT[r.state] || r.state));
     if (r.state === "failed" && r.error) li.appendChild(makeEl("span", "seg-error", r.error.split("\n")[0]));
     container.appendChild(li);
   }

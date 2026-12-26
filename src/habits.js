@@ -46,7 +46,8 @@ export function parseLineSpeakers(rawLines, lineCount) {
     const m = String(item ?? "").trim().match(/^(\d+)[\s,]+(.+)$/);
     const ln = m ? toInt(m[1]) : null;
     const sp = m ? normalizeLabel(m[2]) : "";
-    if (ln !== null && ln >= 1 && ln <= lineCount && /^화자\d+$/.test(sp)) out[ln - 1] = sp;
+    // 팀 미션은 화자 대신 "멘토"·"팀"을 붙인다.
+    if (ln !== null && ln >= 1 && ln <= lineCount && /^(?:화자\d+|멘토|팀)$/.test(sp)) out[ln - 1] = sp;
   }
   return out;
 }

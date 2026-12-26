@@ -191,8 +191,10 @@ function sleep(ms, signal) {
 /**
  * 요청 한 번을 보내고, 처리 중으로 돌아오면 끝날 때까지 확인한다. 돌려주는 값: 완료된 응답 JSON
  * 실패하면 status가 붙은 오류를 던진다(재시도·건너뛰기는 부르는 쪽이 정한다).
+ * 번호(id)를 받은 요청은 성공·실패·취소 어느 쪽으로 끝나도 Google 서버에서 지운다.
+ * 첫 응답이 오기 전에 취소하면 번호를 몰라 지울 수 없다.
  */
-export async function postTranscribe({ apiKey, body, signal, sleepImpl = sleep, fetchImpl = fetch }) {
+export async function postTranscribe({ apiKey, body, signal, onLog, sleepImpl = sleep, fetchImpl = fetch }) {
   const res = await fetchImpl(INTERACTIONS_URL, {
     method: "POST",
     headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" },
@@ -201,36 +203,48 @@ export async function postTranscribe({ apiKey, body, signal, sleepImpl = sleep, 
   });
   if (!res.ok) throw await readInteractionsError(res);
   let json = await res.json();
-  const deadline = Date.now() + POLL_TIMEOUT_MS;
-  while (["in_progress", "requires_continuation"].includes(json?.status) && json?.id) {
-    if (Date.now() > deadline) throw new Error("받아적기 처리가 너무 오래 걸립니다.");
-    await sleepImpl(POLL_INTERVAL_MS, signal);
-    const poll = await fetchImpl(`${INTERACTIONS_URL}/${String(json.id).replace(/^interactions\//, "")}`, {
-      headers: { "x-goog-api-key": apiKey },
-      signal
-    });
-    if (!poll.ok) throw await readInteractionsError(poll);
-    json = await poll.json();
+  const id = json?.id;
+  if (id) openInteractions.set(id, apiKey);
+  try {
+    const deadline = Date.now() + POLL_TIMEOUT_MS;
+    while (["in_progress", "requires_continuation"].includes(json?.status) && id) {
+      if (Date.now() > deadline) throw new Error("받아적기 처리가 너무 오래 걸립니다.");
+      await sleepImpl(POLL_INTERVAL_MS, signal);
+      const poll = await fetchImpl(interactionUrl(id), { headers: { "x-goog-api-key": apiKey }, signal });
+      if (!poll.ok) throw await readInteractionsError(poll);
+      json = await poll.json();
+    }
+    if (json?.status && json.status !== "completed") {
+      throw new Error(`받아적기가 끝나지 않았습니다 (상태: ${json.status}).`);
+    }
+    return json;
+  } finally {
+    // Interactions API는 요청·응답을 기본으로 서버에 보관한다(무료 등급 1일, 유료 55일).
+    // 처리 중 상태를 다시 조회해야 해서 보관을 끌 수 없으므로, 끝나는 대로 지운다(기다리지 않고, 실패해도 결과에는 영향 없음).
+    if (id) {
+      openInteractions.delete(id);
+      deleteInteraction({ apiKey, id, onLog, fetchImpl });
+    }
   }
-  // Interactions API는 요청·응답을 기본으로 서버에 보관한다(무료 등급 1일, 유료 55일).
-  // 처리 중 상태를 다시 조회해야 해서 보관을 끌 수 없으므로, 결과를 받은 뒤 바로 지운다(실패해도 결과에는 영향 없음).
-  if (json?.id) deleteInteraction({ apiKey, id: json.id, fetchImpl });
-  if (json?.status && json.status !== "completed") {
-    throw new Error(`받아적기가 끝나지 않았습니다 (상태: ${json.status}).`);
-  }
-  return json;
 }
 
-function deleteInteraction({ apiKey, id, fetchImpl }) {
+const openInteractions = new Map(); // 아직 끝나지 않은 요청 번호 → 키
+
+/** 처리 중에 탭을 닫거나 새로고침할 때: 끝나지 않은 요청의 기록을 지운다(다시 열면 그 조각은 새로 보낸다). */
+export function deleteOpenInteractions({ fetchImpl = fetch } = {}) {
+  for (const [id, apiKey] of openInteractions) deleteInteraction({ apiKey, id, fetchImpl });
+  openInteractions.clear();
+}
+
+const interactionUrl = (id) => `${INTERACTIONS_URL}/${String(id).replace(/^interactions\//, "")}`;
+
+/** signal을 넘기지 않고 keepalive로 보낸다: 요청을 취소하거나 페이지를 떠나도 지우기 요청은 끝까지 가야 한다. */
+async function deleteInteraction({ apiKey, id, onLog, fetchImpl }) {
   try {
-    Promise.resolve(
-      fetchImpl(`${INTERACTIONS_URL}/${String(id).replace(/^interactions\//, "")}`, {
-        method: "DELETE",
-        headers: { "x-goog-api-key": apiKey }
-      })
-    ).catch(() => {});
-  } catch {
-    // 지우기는 덤이다: 실패해도 받아적은 결과는 그대로 쓴다
+    const res = await fetchImpl(interactionUrl(id), { method: "DELETE", headers: { "x-goog-api-key": apiKey }, keepalive: true });
+    if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status}`);
+  } catch (err) {
+    onLog?.(`Google 서버에 남은 받아적기 기록을 지우지 못했습니다(무료 등급은 1일 뒤 자동 삭제): ${err.message}`, "warn");
   }
 }
 
@@ -271,6 +285,7 @@ export function resetTranscribeCooldown() {
  * - 하루 한도는 skipMemory에 기억해 태평양 자정까지 건너뛴다.
  * - 그 밖의 실패(형식 거부·연결 문제 등)는 기록만 남기고 null.
  * 돌려주는 값: { modelId, text, entries } | null — entries에는 조각 앞뒤 구간에만 단어 시각(words)이 남는다.
+ * 정상으로 답했는데 말이 하나도 없으면 { ..., entries: [], silent: true }: 부르는 쪽이 일반 모델로 한 번 더 확인한다.
  */
 export async function transcribeWithDedicatedModel({
   apiKey,
@@ -335,7 +350,7 @@ export async function transcribeWithDedicatedModel({
         const t0 = now();
         let json;
         try {
-          json = await postTranscribe({ apiKey, body, signal, sleepImpl, fetchImpl });
+          json = await postTranscribe({ apiKey, body, signal, onLog, sleepImpl, fetchImpl });
         } catch (err) {
           if (err.name !== "AbortError") onTiming?.({ kind: "server", model: M, ms: now() - t0, ok: false, status: err.status ?? "error" });
           throw err;
@@ -343,10 +358,10 @@ export async function transcribeWithDedicatedModel({
         onTiming?.({ kind: "server", model: M, ms: now() - t0, ok: true, tokens: usageOfInteraction(json) });
         const raw = extractTranscribeWords(json);
         if (raw.length === 0) {
-          onLog?.(`${TRANSCRIBE_MODEL}: 받아적은 말이 없어 일반 모델로 다시 받아적습니다.`, "warn");
-          return null;
+          return { modelId: TRANSCRIBE_MODEL, text: "", entries: [], silent: true };
         }
-        const { words, merged } = absorbMinorSpeakers(raw);
+        // 팀 미션은 짧게 말한 팀원도 실제 사람이라 옆 화자에 붙이지 않는다.
+        const { words, merged } = mission?.team ? { words: raw, merged: 0 } : absorbMinorSpeakers(raw);
         if (merged > 0) onLog?.(`몇 단어만 말한 화자 ${merged}명을 앞뒤 화자에 붙였습니다.`, "info");
         const entries = wordsToEntries(words);
         onModelUsed?.(TRANSCRIBE_MODEL);

@@ -76,11 +76,6 @@
       <!-- AI에게 보내는 지시는 녹음 끝내기 확인창과 결과 화면에 보여 준다. 여기서는 고친 지시가 남아 있을 때만 알린다:
            여러 사람이 쓰는 컴퓨터라 앞사람이 고친 지시가 모르는 사이 쓰이지 않게, QR로 불러온 지시가 들어왔는지 보이게. -->
       <p id="promptEditNote" class="fine center hidden"><b id="promptEditCount"></b>을 쓰고 있어요. 30분 동안 쓰지 않으면 기본으로 돌아가요. <button id="btnPromptEdit" class="btn-link" type="button" data-prompt-open>보기</button></p>
-
-      <button id="btnChangelog" class="changelog-row" type="button" aria-haspopup="dialog">
-        <span class="changelog-text"><small>최근 업데이트 · <time id="changelogDate"></time></small><b id="changelogLatest"></b></span>
-        <span class="changelog-arrow" aria-hidden="true">›</span>
-      </button>
     </main>
 
     <!-- 2. 녹음 중 -->
@@ -182,8 +177,9 @@
         <div class="role-strip">
           <div class="role-strip-text">
             <p id="roleSummary" class="role-summary">-</p>
-            <p class="fine">AI가 대화를 보고 역할을 짐작했어요. 평가자·피평가자가 반대로 잡혔다면 바꿔 주세요.</p>
+            <p id="roleHint" class="fine">AI가 대화를 보고 역할을 짐작했어요. 평가자·피평가자가 반대로 잡혔다면 바꿔 주세요.</p>
             <div id="roleEvidence" class="fine role-evidence"></div>
+            <p id="roleWarn" class="notice-inline hidden"></p>
           </div>
           <button id="btnSwapRoles" class="btn-secondary btn-sm" type="button">바꾸기</button>
         </div>
@@ -271,6 +267,26 @@
         <summary><span>상세 로그 (<span id="auditLogCount">0</span>)</span></summary>
         <div id="auditLog" class="audit-log" aria-live="polite"></div>
       </details>
+
+      <!-- 첫 화면의 부가 정보: 녹음하는 데 필요하지 않은 것은 상세 로그 아래에 모은다 -->
+      <div data-screen="home">
+        <button id="btnChangelog" class="changelog-row" type="button" aria-haspopup="dialog">
+          <span class="changelog-text"><small>최근 업데이트 · <time id="changelogDate"></time></small><b id="changelogLatest"></b></span>
+          <span class="changelog-arrow" aria-hidden="true">›</span>
+        </button>
+
+        <!-- 1분 이상 녹음한 횟수. 읽어 왔을 때만 보인다 -->
+        <section id="usageCard" class="usage-card hidden" aria-label="사용 횟수">
+          <dl class="usage-nums">
+            <div><dt>오늘 녹음</dt><dd><b id="usageToday"></b><span id="usageTodayUnit">번</span></dd></div>
+            <div><dt>전체 녹음</dt><dd><b id="usageTotal"></b>번</dd></div>
+          </dl>
+          <div class="usage-chart">
+            <ul id="usageBars" class="usage-bars" aria-label="최근 14일 날짜별 녹음 횟수"></ul>
+            <div class="usage-axis" aria-hidden="true"><span id="usageFrom"></span><span>오늘</span></div>
+          </div>
+        </section>
+      </div>
     </footer>
   </div>
 
@@ -326,7 +342,7 @@
     <p class="fine"><b>API 키는 나중에 연결해도 돼요.</b> 녹음이 남아 있는 동안에는 초안까지 다시 정리할 수 있어요.</p>
     <details class="way-why">
       <summary>Gemini API 키가 뭐예요?</summary>
-      <p>Google의 AI(Gemini)를 내 이름으로 부를 수 있게 해 주는 비밀번호 같은 글자예요. 이 앱은 서버가 없어서 각자의 키로 AI를 불러요. Google AI Studio에서 무료로 만들 수 있어요.</p>
+      <p>Google의 AI(Gemini)를 내 이름으로 부를 수 있게 해 주는 비밀번호 같은 글자예요. 이 앱에는 AI를 대신 불러 주는 서버가 없어서 각자의 키로 AI를 불러요. Google AI Studio에서 무료로 만들 수 있어요.</p>
     </details>
   </dialog>
 

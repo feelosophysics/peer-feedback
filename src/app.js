@@ -18,7 +18,7 @@ import {
   transcriptToText
 } from "./pipeline.js";
 import { buildRefinePrompt, buildWebLlmPrompt } from "./prompts.js";
-import { formatDuration, generateId, mergeRefinedDrafts, normalizeCriteria, parseModelJson, pauseOverLimit, recordingCapPhase } from "./utils.js";
+import { formatDuration, generateId, gradeDraftAnswer, mergeRefinedDrafts, normalizeCriteria, parseModelJson, pauseOverLimit, recordingCapPhase } from "./utils.js";
 import {
   clearLegacyLocalKeys,
   clearSessionBackup,
@@ -45,9 +45,12 @@ import { createPromptEditor } from "./prompt-view.js";
 import { createTabAlert } from "./tab-alert.js";
 import { partialDraftTexts } from "./gemini-race.js";
 import { createLiveTranscriber } from "./live-transcribe.js";
-import { missionVocabulary } from "./provider-transcribe.js";
+import { deleteOpenInteractions, missionVocabulary } from "./provider-transcribe.js";
 import { setupChangelog } from "./changelog-view.js";
+import { createCountGate, createUsageCounter } from "./usage-count.js";
+import { renderUsage } from "./usage-view.js";
 import { ENV_WARNINGS, detectEnvIssue } from "./env-check.js";
+import { MENTOR, TEAM, isTeamMission, mentorGapNotice, pickMentor, sectionsWithoutMentor, teamRoles, toDisplayEntries, toTeamEntries } from "./team.js";
 import { renderDraftCriteria, renderReflectionView, renderSegmentList, renderTranscriptView } from "./reflection-view.js";
 import {
   addAuditLog,
@@ -110,6 +113,32 @@ const promptEdits = createPromptOverrides({ storage: window.localStorage });
 // 다른 탭에서 기다리는 사람에게 완료·멈춤을 탭 제목과 아이콘으로 알린다.
 const tabAlert = createTabAlert({ doc: document, iconLink: document.getElementById("appIcon") });
 
+// ── 사용 횟수 ──
+const usage = createUsageCounter();
+const shouldCountNow = createCountGate();
+
+/** 첫 화면의 사용 횟수를 다시 읽는다. 읽지 못하면 화면은 그대로 둔다(처음이면 카드가 감춰진 채). */
+async function refreshUsage() {
+  if (!usage.enabled) return;
+  try {
+    renderUsage(el, await usage.load());
+  } catch (err) {
+    log(`사용 횟수를 읽지 못했어요: ${err.message}`, "warn");
+  }
+}
+
+/** 녹음이 1분에 닿는 순간 한 번 센다(중간에 탭이 닫힌 녹음도 빠지지 않게). 녹음을 막지 않게 부르는 쪽은 기다리지 않는다. */
+async function countUsage(recId, durationSec) {
+  if (!usage.enabled || !shouldCountNow({ recId, durationSec, hostname: location.hostname })) return;
+  try {
+    await usage.add();
+  } catch (err) {
+    log(`사용 횟수를 세지 못했어요: ${err.message}`, "warn");
+    return;
+  }
+  await refreshUsage();
+}
+
 // ── 미션 ──
 /** 처음 화면에서 고른 미션(범용 용어·범위). 고르지 않았으면 null. */
 function selectedMission() {
@@ -119,6 +148,11 @@ function selectedMission() {
 /** 이 대화를 시작할 때 고른 미션 */
 function jobMission() {
   return findMission(state.job?.missionId || "") || null;
+}
+
+/** 이 대화가 팀 미션(멘토 1명 + 팀원 여럿)인가. 미션은 녹음 시작 때 고정된다. */
+function isTeamJob() {
+  return isTeamMission(jobMission());
 }
 
 /** 녹음 중에는 미션을 바꾸지 못하게 한다(조각마다 다른 용어로 받아적지 않게). */
@@ -249,6 +283,7 @@ const recorder = createRecorder({
   onTick: (sec) => {
     el.timerDisplay.textContent = formatDuration(sec);
     renderRecordingCap(sec);
+    countUsage(recorder.activeRecId(), sec);
   },
   onLine: (txt) => {
     appendLiveLine(el, txt);
@@ -416,6 +451,7 @@ async function stopRecording() {
     lease.markEnded();
     state.stoppedAt = performance.now();
     log(`녹음 끝 (${formatDuration(rec.durationSec)} · 조각 ${rec.segmentCount}개)`, "ok");
+    countUsage(rec.recId, rec.durationSec); // 1분에 닿자마자 끝내 시계가 놓친 경우만 여기서 센다
     const job = state.job;
     if (job && job.recId === rec.recId) {
       Object.assign(job, { durationSec: rec.durationSec, speechText: state.speechLines.join("\n"), recording: false });
@@ -511,7 +547,7 @@ function renderEarlyStatus() {
   const working = count("working");
   const failed = count("failed");
   if (done + working + failed === 0) {
-    el.earlyStatus.textContent = "약 14분마다 지난 부분을 미리 받아적어 둬요. 끝내면 마지막 부분만 남아요.";
+    el.earlyStatus.textContent = "약 12분마다 지난 부분을 미리 받아적어 둬요. 끝내면 마지막 부분만 남아요.";
     return;
   }
   const parts = [];
@@ -575,7 +611,7 @@ function persistJob() {
   if (!j) return;
   saveSessionBackup({
     ...j,
-    segments: j.segments.map(({ index, startSec, state: st, modelId, text, entries, error }) => ({ index, startSec, state: st, modelId, text, entries, error })),
+    segments: j.segments.map(({ index, startSec, state: st, modelId, text, entries, silent, error }) => ({ index, startSec, state: st, modelId, text, entries, silent, error })),
     transcript: state.transcript
   });
 }
@@ -687,7 +723,7 @@ function currentTranscript() {
   if (state.transcript) return state.transcript;
   const job = state.job;
   if (!job?.segments.some((r) => r.state === "done")) return null;
-  return { ...assembleTranscript(job.segments), unlabeled: false };
+  return { ...assembleTranscript(job.segments, { team: isTeamJob() }), unlabeled: false };
 }
 
 /** 처리 화면의 대본: 조각을 받아적을 때마다 채운다(초안·분석을 기다리지 않음). */
@@ -832,7 +868,7 @@ async function runProcessJob({ allowMissing = false } = {}) {
               overlapSec,
               ...llmHooks(signal, { phase: "transcribe", segment: index })
             });
-            log(`조각 ${index + 1} 받아적기 · ${secondsSince(t1)}초 (${res.modelId})`, "info");
+            log(`조각 ${index + 1} ${res.silent ? "말소리 없음" : "받아적기"} · ${secondsSince(t1)}초 (${res.modelId})`, "info");
             return res;
           },
           onProgress: (results) => {
@@ -875,6 +911,18 @@ async function runProcessJob({ allowMissing = false } = {}) {
     renderTiming({ showOnProcess: true });
     return;
   }
+  // 모든 조각에 말소리가 없으면 초안을 쓸 거리가 없다. 다시 시도하면 처음부터 다시 받아적는다.
+  if (done > 0 && !job.segments.some((r) => r.state === "done" && !r.silent)) {
+    setAnalysisStep("받아적은 말이 없어 멈췄어요", "is-failed");
+    showError(el, "녹음에서 말소리를 찾지 못했어요. 마이크가 제대로 잡혔는지 녹음을 내려받아 들어 보세요. 녹음은 이 브라우저에 그대로 있어요.");
+    for (const r of job.segments) if (r.silent) Object.assign(r, { state: "failed", silent: false, error: "말소리를 찾지 못했어요" });
+    persistJob();
+    showProcessActions({ retryFailed: true });
+    tabAlert.notify("attention");
+    await showCurrentRecordingDownload(true);
+    renderTiming({ showOnProcess: true });
+    return;
+  }
   await runAnalysis();
 }
 
@@ -882,7 +930,7 @@ async function runProcessJob({ allowMissing = false } = {}) {
 async function runAnalysis() {
   const job = state.job;
   if (!job.segments.some((r) => r.state === "done")) return;
-  state.transcript = { ...assembleTranscript(job.segments), unlabeled: false };
+  state.transcript = { ...assembleTranscript(job.segments, { team: isTeamJob() }), unlabeled: false };
   renderProcessTranscript();
   await analyzeAndShow();
 }
@@ -916,7 +964,7 @@ async function analyzeAndShow() {
         memo: memoText,
         edits,
         onLog: hooks.onLog,
-        generate: (prompt) => generateJson({ config: getConfig(), prompt, ...hooks, onPartial: showDraftPreview })
+        generate: (prompt, { accept } = {}) => generateJson({ config: getConfig(), prompt, accept, ...hooks, onPartial: showDraftPreview })
       });
       job.result = { ...res, memoUsed: Boolean(memoText), promptEdited: edited, createdAt: Date.now() };
       markPhase(timing, "analysis", "end", Date.now(), { ok: true });
@@ -930,6 +978,7 @@ async function analyzeAndShow() {
       persistJob();
       showDraftPreview();
       showResult({ fresh: true });
+      if (res.drafts.some((d) => !d.text)) showError(el, "초안 하나를 받지 못했어요. 아래 ‘초안 다시 쓰기’를 누르면 다시 시도해요.");
       tabAlert.notify("done");
     });
     // 결과 없이 끝났는데(멈춤·다른 작업이 도는 중) 이 대화가 그대로면 '쓰는 중…'에 멈춰 두지 않고 다시 쓰기를 띄운다.
@@ -1009,10 +1058,21 @@ function showResult({ fresh = false, fillDrafts = fresh } = {}) {
   }
   setResultMode(false);
   el.transcriptMeta.textContent = "[시작–끝]은 녹음을 시작한 때부터 잰 시각";
-  const analysis = buildAnalysis(state.transcript.entries, res.analysisRaw || {}, state.transcript.sections || [], jobMission());
-  // 사용자가 바꾼 역할은 결과에 남겨 둔 값을 쓴다.
-  res.roles ||= analysis.roles;
-  state.view = { analysis, roles: res.roles };
+  if (isTeamJob()) {
+    // 팀 미션: 모델이 고른 멘토 라벨로 모든 줄을 멘토/팀으로 바꿔 넣고, 두 사람용 화면을 그대로 쓴다.
+    const mentor = pickMentor(res.analysisRaw || {}, state.transcript.entries);
+    const analysis = buildAnalysis(toTeamEntries(state.transcript.entries, mentor.labels), res.analysisRaw || {}, state.transcript.sections || [], jobMission());
+    res.roles = teamRoles(mentor);
+    // 화자 번호가 없는 대본(키 없이 받아적음)은 줄마다 멘토·팀을 붙이므로 이 확인이 뜻이 없다.
+    const gaps = state.transcript.unlabeled ? [] : sectionsWithoutMentor(state.transcript.entries, mentor.labels);
+    state.view = { analysis, roles: res.roles, mentor, mentorGaps: gaps, mentorNotice: mentorGapNotice(gaps, state.transcript.sections) };
+    if (gaps.length) log(state.view.mentorNotice, "warn");
+  } else {
+    const analysis = buildAnalysis(state.transcript.entries, res.analysisRaw || {}, state.transcript.sections || [], jobMission());
+    // 사용자가 바꾼 역할은 결과에 남겨 둔 값을 쓴다.
+    res.roles ||= analysis.roles;
+    state.view = { analysis, roles: res.roles };
+  }
   if (fillDrafts) {
     el.draftTextareaA.value = res.drafts[0]?.text || "";
     el.draftTextareaB.value = res.drafts[1]?.text || "";
@@ -1040,6 +1100,18 @@ function renderResultNote() {
 const roleOf = (label) => state.view?.roles[label]?.role || "역할 모름";
 
 function renderRoleLabels() {
+  const team = Boolean(state.view?.mentor);
+  el.roleWarn.textContent = state.view?.mentorNotice || "";
+  el.roleWarn.classList.toggle("hidden", !state.view?.mentorNotice);
+  // 팀 미션은 멘토를 고치는 기능이 없다(표시만 함). 평가자↔피평가자 바꾸기도 뜻이 없어 감춘다.
+  el.btnSwapRoles.classList.toggle("hidden", team);
+  el.roleHint.textContent = team
+    ? "팀 미션이라 멘토 한 사람과 팀으로 나눠 정리했어요. 멘토는 AI가 대화를 보고 짐작했어요."
+    : "AI가 대화를 보고 역할을 짐작했어요. 평가자·피평가자가 반대로 잡혔다면 바꿔 주세요.";
+  if (team) {
+    renderTeamRoleLabels();
+    return;
+  }
   const [a, b] = state.job.result.drafts;
   el.draftTitleA.textContent = `${roleOf(a.from)} → ${roleOf(a.to)} (${a.from} → ${a.to})`;
   el.draftTitleB.textContent = `${roleOf(b.from)} → ${roleOf(b.to)} (${b.from} → ${b.to})`;
@@ -1057,9 +1129,26 @@ function renderRoleLabels() {
   );
 }
 
+/** 팀 미션의 초안 제목과 'AI가 멘토로 본 사람' 한 줄 */
+function renderTeamRoleLabels() {
+  const { mentor } = state.view;
+  el.draftTitleA.textContent = `${MENTOR} → ${TEAM}`;
+  el.draftTitleB.textContent = `${TEAM}(팀장이 대표로) → ${MENTOR}`;
+  el.roleSummary.textContent = state.transcript.unlabeled
+    ? "AI가 줄마다 멘토와 팀을 짐작했어요"
+    : mentor.guessed
+      ? `AI가 멘토를 확실히 고르지 못해, 질문을 가장 많이 한 ${mentor.labels.join("·") || "사람"}을 멘토로 봤어요`
+      : `AI가 멘토로 본 사람: ${mentor.labels.join("·")}`;
+  el.roleEvidence.replaceChildren(
+    ...(mentor.quote
+      ? [Object.assign(document.createElement("p"), { textContent: `근거: “${mentor.quote}”` })]
+      : [])
+  );
+}
+
 function renderReflection() {
   const { analysis, roles } = state.view;
-  renderReflectionView(el.reflectionBody, { analysis, roles, partial: state.job.result.partial });
+  renderReflectionView(el.reflectionBody, { analysis, roles, partial: state.job.result.partial, notice: state.view.mentorNotice });
 }
 
 /** 초안 아래 '플랫폼 기준에 닿은 문장'. 지금 칸의 글과 맞춰 보므로 고칠 때마다 다시 그린다. */
@@ -1082,10 +1171,15 @@ function renderCriteria(which = [0, 1]) {
 }
 
 function renderTranscript() {
+  const mentor = state.view?.mentor;
   renderTranscriptView(el.transcriptBox, {
-    entries: state.transcript.entries,
-    sections: state.transcript.sections,
-    onSwapSection: state.transcript.unlabeled
+    // 팀 미션: 원래 번호를 남기고 멘토만 "멘토"로 보여 준다.
+    entries: mentor ? toDisplayEntries(state.transcript.entries, mentor.labels) : state.transcript.entries,
+    sections: state.view?.mentorGaps?.length
+      ? state.transcript.sections.map((s) => ({ ...s, noMentor: state.view.mentorGaps.includes(s.index) }))
+      : state.transcript.sections,
+    // 조각 안 화자1·화자2 맞바꾸기는 두 사람 대화에만 뜻이 있다.
+    onSwapSection: state.transcript.unlabeled || mentor
       ? null
       : (section) => {
           state.transcript.entries = swapSectionLabels(state.transcript.entries, section);
@@ -1142,7 +1236,12 @@ async function regenerateDrafts() {
   const controller = new AbortController();
   state.busy = { controller };
   try {
-    const roles = Object.fromEntries(Object.entries(state.view.roles).map(([label, info]) => [label, info.role]));
+    const team = Boolean(state.view.mentor);
+    const roles = team
+      ? { [MENTOR]: "멘토", [TEAM]: "팀원들(팀장이 대표로 씀)", ...(t.unlabeled ? {} : { "그 밖의 화자 번호": "팀원. 다만 조각 경계에서 번호가 나뉜 멘토일 수 있으니, 내용이 멘토의 질문·조언이면 멘토의 말로 봅니다" }) }
+      : Object.fromEntries(Object.entries(state.view.roles).map(([label, info]) => [label, info.role]));
+    // 팀 미션: 멘토로 본 사람만 "멘토"로 바꾸고 나머지는 원래 번호로 보낸다. 모두 "팀"으로 바꾸면 놓친 멘토의 말이 팀의 말로 굳는다.
+    const refineEntries = !team ? t.entries : t.unlabeled ? state.view.analysis.entries : toDisplayEntries(t.entries, state.view.mentor.labels);
     // 사용자가 칸에서 고친 글을 현재 초안으로 넘긴다.
     const drafts = res.drafts.map((d, i) => ({ ...d, text: (i === 0 ? el.draftTextareaA : el.draftTextareaB).value }));
     const memoText = memo.forDraft();
@@ -1151,13 +1250,13 @@ async function regenerateDrafts() {
       request: el.refineInput.value,
       drafts,
       roles,
-      numberedTranscript: numberedTranscriptOf(t.entries, { unlabeled: t.unlabeled }),
+      numberedTranscript: numberedTranscriptOf(refineEntries, { unlabeled: t.unlabeled && !team }),
       mission: jobMission(),
-      unlabeled: t.unlabeled,
+      unlabeled: t.unlabeled && !team,
       memo: memoText,
       edits
     });
-    const { text, modelId } = await generateJson({ config: getConfig(), prompt, ...llmHooks(controller.signal) });
+    const { text, modelId } = await generateJson({ config: getConfig(), prompt, accept: gradeDraftAnswer, ...llmHooks(controller.signal) });
     const parsed = parseModelJson(text);
     // 새 글이 온 초안만 바꾼다: 모델이 하나만 돌려주거나 빠뜨려도 다른 초안을 덮어쓰거나 비우지 않는다.
     const { drafts: next, received } = mergeRefinedDrafts(parsed.drafts, drafts);
@@ -1735,6 +1834,8 @@ function bindEvents() {
       e.returnValue = "";
     }
   });
+  // 처리 중에 탭을 닫거나 새로고침하면 Google 서버에 남는 받아적기 기록을 떠나는 길에 지운다.
+  window.addEventListener("pagehide", () => deleteOpenInteractions());
 }
 
 /** 폰이나 Chrome이 아닌 브라우저면 첫 화면 맨 위에 경고 한 줄을 띄운다(녹음은 막지 않음). */
@@ -1766,6 +1867,7 @@ async function init() {
   bindEvents();
   syncConnectionUi();
   goTo("home");
+  refreshUsage();
 
   try {
     state.db = await openDb();

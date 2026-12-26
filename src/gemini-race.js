@@ -4,6 +4,7 @@
 // - 이기는 쪽: 한 모델씩 시차를 둘 때는 먼저 흘러오기 시작한 모델을 남기고 나머지를 취소한다(앞 모델 우선).
 //   firstToFinish면 흘러오기 시작해도 끊지 않고, 가장 먼저 답을 다 보낸 모델을 쓴다. 함께 보낸 요청은 이미 한도에
 //   세어졌으니 끝까지 돌리는 편이 빠르다(생각이 긴 모델이 먼저 흘러와도 늦게 끝날 수 있다).
+// - 다 보낸 답이 온전하지 않으면(accept) 이긴 것으로 치지 않고 다른 모델을 기다린다. 온전한 답이 끝내 없으면 그중 가장 나은 것을 쓴다.
 // - 생각 중에는 글이 오지 않으므로 생각 요약(includeThoughts)도 살아 있다는 신호로 받는다. 거부하면 빼고 다시 보낸다.
 // - 모든 모델이 붐빔(429·5xx)으로 실패하면 RETRY_ROUND_MS 쉬고 처음부터 한 번만 더 돈다.
 // - 취소한 요청도 하루 한도에 센다(정리 한 번에 최대 모델 수만큼).
@@ -111,6 +112,7 @@ const isThinkingRejection = (err) => err.status === 400 && /thought|thinking/i.t
 /**
  * 모델들을 겹쳐 보내, 먼저 흘러오기 시작한 모델의 결과를 받는다.
  * together: 처음부터 함께 보낼 앞쪽 모델 수(1이면 한 모델씩 시차를 둔다). 나머지는 hedgeMs마다 하나씩 더한다.
+ * accept({ text, finishReason }) → { ok, score }: 답이 온전한지. ok가 아니면 실패처럼 다루고, score가 0보다 크면 마지막 대안으로 남겨 둔다.
  * onPartial(text): 남은 모델이 쓰는 중인 글(초안 미리 보기용).
  * 돌려주는 값: { modelId, text, finishReason }
  */
@@ -128,6 +130,7 @@ export async function raceGemini({
   skipMemory = null,
   together = 1,
   firstToFinish = false,
+  accept = null,
   hedgeMs = HEDGE_MS,
   firstChunkMaxMs = FIRST_CHUNK_MAX_MS,
   stallMs = STALL_MS,
@@ -153,6 +156,7 @@ export async function raceGemini({
     const noLevel = new Set(); // 생각 수준을 거부한 모델
     const busy = new Set(); // 붐빔으로 실패한 모델
     let retried = false;
+    let spare = null; // 온전하지는 않지만 쓸 수는 있는 답 가운데 가장 나은 것: { score, answer }
 
     const finish = (fn, v) => {
       if (settled) return;
@@ -170,6 +174,12 @@ export async function raceGemini({
     signal?.addEventListener?.("abort", onAbort, { once: true });
 
     const failAll = () => {
+      if (spare) {
+        onLog?.(`온전한 답을 준 모델이 없어 ${spare.answer.modelId}의 답에서 쓸 수 있는 부분을 씁니다.`, "warn");
+        onModelUsed?.(spare.answer.modelId);
+        finish(resolve, spare.answer);
+        return;
+      }
       const err = new Error(`Gemini 모델 호출에 모두 실패했습니다.\n- ${errors.join("\n- ")}`);
       err.allModelsFailed = true;
       finish(reject, err);
@@ -205,7 +215,8 @@ export async function raceGemini({
       const model = queue.shift();
       if (!model) {
         if (lanes.size > 0) return;
-        if (!retried && busy.size > 0) retryRound();
+        // 쓸 수 있는 답이 이미 있으면 붐빈 모델을 다시 기다리지 않는다.
+        if (!retried && busy.size > 0 && !spare) retryRound();
         else failAll();
         return;
       }
@@ -281,13 +292,23 @@ export async function raceGemini({
         (res) => {
           if (lane.dropped || settled) return;
           lanes.delete(model);
-          onTiming?.({ kind: "server", model, ms: now() - lane.startedAt, ok: true, tokens: res.usage });
           if (res.finishReason === "MAX_TOKENS") onLog?.(`${model}: 응답이 길이 한도에서 잘렸습니다.`, "warn");
+          const answer = { modelId: model, text: res.text, finishReason: res.finishReason };
+          const verdict = accept ? accept(answer) : { ok: true };
+          onTiming?.({ kind: "server", model, ms: now() - lane.startedAt, ok: verdict.ok, tokens: res.usage, ...(verdict.ok ? {} : { status: "답이 온전하지 않음" }) });
+          if (!verdict.ok) {
+            errors.push(`${model}: 답이 온전하지 않음`);
+            onLog?.(`${model}의 답이 온전하지 않아 쓰지 않습니다${lanes.size ? `(${[...lanes.keys()].join(", ")}를 기다립니다)` : ""}.`, "warn");
+            if (verdict.score > (spare?.score || 0)) spare = { score: verdict.score, answer };
+            handOver(model);
+            moveOn();
+            return;
+          }
           onModelUsed?.(model);
           // 아직 달리던 모델은 여기서 멈춘다. 시간표에도 '멈춤'으로 남겨 출발했던 모델이 모두 보이게 한다.
           for (const [other, l] of lanes) onTiming?.({ kind: "server", model: other, ms: now() - l.startedAt, ok: false, cancelled: true, status: "멈춤" });
           if (firstToFinish && lanes.size) onLog?.(`${model}가 먼저 다 써서 나머지 요청(${[...lanes.keys()].join(", ")})을 멈춥니다.`, "info");
-          finish(resolve, { modelId: model, text: res.text, finishReason: res.finishReason });
+          finish(resolve, answer);
         },
         (err) => {
           if (lane.dropped || settled) return;

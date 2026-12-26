@@ -47,7 +47,7 @@ export function extractGeminiText(json) {
     .map((p) => p.text)
     .join("");
   const finishReason = cand?.finishReason || "";
-  if (!text.trim()) throw new Error(`Gemini 응답에 글이 없습니다 (${finishReason || "empty"}).`);
+  if (!text.trim()) throw Object.assign(new Error(`Gemini 응답에 글이 없습니다 (${finishReason || "empty"}).`), { emptyText: true, finishReason });
   return { text, finishReason };
 }
 
@@ -396,7 +396,8 @@ export async function uploadGeminiFile({
 }
 
 export async function deleteGeminiFile({ apiKey, name, fetchImpl = fetch }) {
-  const res = await fetchImpl(`${GEMINI_API_ROOT}/${name}`, { method: "DELETE", headers: { "x-goog-api-key": apiKey } });
+  // keepalive: 요청을 취소하고 곧바로 페이지를 떠나도 지우기 요청은 끝까지 간다.
+  const res = await fetchImpl(`${GEMINI_API_ROOT}/${name}`, { method: "DELETE", headers: { "x-goog-api-key": apiKey }, keepalive: true });
   if (!res.ok && res.status !== 404) throw await readError(res);
 }
 

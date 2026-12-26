@@ -4,8 +4,10 @@ import assert from "node:assert/strict";
 import {
   absorbMinorSpeakers,
   buildTranscribeRequest,
+  deleteOpenInteractions,
   extractTranscribeWords,
   missionVocabulary,
+  postTranscribe,
   resetTranscribeCooldown,
   transcribeMimeOf,
   transcribeWithDedicatedModel,
@@ -13,7 +15,8 @@ import {
   wordsToEntries
 } from "../src/provider-transcribe.js";
 import { estimateDrift, mergeSegments } from "../src/chunking.js";
-import { transcribeSegments } from "../src/pipeline.js";
+import { transcribeSegment } from "../src/llm.js";
+import { assembleTranscript, transcribeSegments, transcriptToText } from "../src/pipeline.js";
 import { createModelSkipMemory } from "../src/model-limits.js";
 import { SEGMENT_OVERLAP_SECONDS } from "../src/constants.js";
 
@@ -179,13 +182,14 @@ test("transcribeWithDedicatedModel remembers a daily limit, but not a 404, and f
 /** 하나의 대화를 단어 시각으로 만들고, 겹치게 자른 두 조각처럼 나눈다(뒤 조각은 화자 번호가 뒤바뀌고 시작 시각이 drift초 어긋남). */
 function twoSegments({ drift = 0 } = {}) {
   const overlap = SEGMENT_OVERLAP_SECONDS;
-  const segStart = 100 - overlap; // 앞 조각 0–100초, 뒤 조각 70초부터
+  const prevEnd = 300;
+  const segStart = prevEnd - overlap; // 앞 조각 0–300초, 뒤 조각은 겹침만큼 앞에서 시작
   const all = [];
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 210; i++) {
     const t = i * 2;
     all.push({ text: `말${i}`, speaker: Math.floor(i / 5) % 2 === 0 ? "A" : "B", start: t, end: t + 1.5 });
   }
-  const prevWords = all.filter((w) => w.start < 100);
+  const prevWords = all.filter((w) => w.start < prevEnd);
   const nextWords = all.filter((w) => w.start >= segStart).map((w) => ({ ...w, start: w.start - segStart + drift, end: w.end - segStart + drift }));
   const toEntries = (words, names) => wordsToEntries(words.map((w) => ({ ...w, speaker: names[w.speaker] })));
   return {
@@ -243,6 +247,20 @@ test("mergeSegments falls back to text matching when one side has no word timing
   assert.equal(entries.filter((e) => e.text === "경계에서 함께 들린 긴 문장입니다").length, 1);
 });
 
+test("text matching covers every line of a long overlap, so nothing is written twice", () => {
+  // 일반 모델이 받아적어 단어 시각이 없을 때: 겹친 2분 동안 40줄을 주고받았다.
+  const overlap = SEGMENT_OVERLAP_SECONDS;
+  const say = (i) => ({ speaker: i % 2 ? "화자2" : "화자1", start: i * 3, end: i * 3 + 2, text: `${i}번째로 이야기한 서로 다른 문장 ${i * 7919}` });
+  const all = Array.from({ length: 150 }, (_, i) => say(i));
+  const startSec = 300 - overlap;
+  const next = all.filter((e) => e.start >= startSec).map((e) => ({ ...e, start: e.start - startSec, end: e.end - startSec }));
+  const { entries } = mergeSegments([
+    { index: 0, startSec: 0, entries: all.filter((e) => e.start < 300) },
+    { index: 1, startSec, entries: next }
+  ]);
+  assert.deepEqual(entries.map((e) => e.text), all.map((e) => e.text));
+});
+
 test("transcribeSegments runs segments concurrently, takes entries as given, and waits for all on abort", async () => {
   let running = 0;
   let peak = 0;
@@ -273,4 +291,108 @@ test("transcribeSegments runs segments concurrently, takes entries as given, and
   await assert.rejects(transcribeSegments({ segments, transcribe: slow, concurrency: 2, signal: controller.signal }), { name: "AbortError" });
   // 취소 뒤에는 새 조각을 시작하지 않는다.
   assert.equal(started, 2);
+});
+
+test("a transcription request is deleted from the server however it ends: cancelled, failed while polling, or done", async () => {
+  const run = async (poll, { abort = false } = {}) => {
+    const sent = [];
+    const logs = [];
+    const ctrl = new AbortController();
+    const fetchImpl = async (url, init = {}) => {
+      const method = init.method || "GET";
+      sent.push({ method, url, keepalive: init.keepalive, signal: init.signal });
+      if (method === "POST") return jsonResponse(200, { id: "interactions/abc", status: "in_progress" });
+      if (method === "DELETE") return jsonResponse(501, {});
+      return poll();
+    };
+    const sleepImpl = async (ms, signal) => {
+      if (abort) ctrl.abort();
+      signal?.throwIfAborted();
+    };
+    const err = await postTranscribe({ apiKey: "k", body: {}, signal: ctrl.signal, fetchImpl, sleepImpl, onLog: (m) => logs.push(m) }).then(() => null, (e) => e);
+    await new Promise((r) => setImmediate(r));
+    return { err, logs, del: sent.filter((s) => s.method === "DELETE") };
+  };
+  const cancelled = await run(null, { abort: true });
+  assert.equal(cancelled.err.name, "AbortError");
+  assert.equal(cancelled.del.length, 1);
+  assert.ok(cancelled.del[0].url.endsWith("/interactions/abc"));
+  // 지우기 요청은 취소 신호와 페이지 새로 열기에 휩쓸리지 않는다.
+  assert.equal(cancelled.del[0].signal, undefined);
+  assert.equal(cancelled.del[0].keepalive, true);
+  // 서버가 지우기를 거절하면 조용히 넘기지 않고 기록에 남긴다.
+  assert.match(cancelled.logs[0], /지우지 못했습니다.*HTTP 501/);
+
+  const failed = await run(() => jsonResponse(503, { error: { message: "busy" } }));
+  assert.equal(failed.err.status, 503);
+  assert.equal(failed.del.length, 1);
+
+  const done = await run(() => jsonResponse(200, { id: "interactions/abc", status: "completed", steps: [] }));
+  assert.equal(done.err, null);
+  assert.equal(done.del.length, 1);
+});
+
+test("leaving the page deletes only the requests that are still open", async () => {
+  const removed = [];
+  const fetchImpl = async (url, init = {}) => {
+    if (init.method === "DELETE") removed.push([url.split("/").at(-1), init.keepalive]);
+    return jsonResponse(200, { id: "interactions/open", status: "in_progress" });
+  };
+  postTranscribe({ apiKey: "k", body: {}, fetchImpl, sleepImpl: () => new Promise(() => {}) });
+  await new Promise((r) => setImmediate(r));
+  deleteOpenInteractions({ fetchImpl });
+  deleteOpenInteractions({ fetchImpl });
+  assert.deepEqual(removed, [["open", true]]);
+});
+
+test("a segment counts as silent only when both models find no speech; a busy second model leaves it failed", async (t) => {
+  const realFetch = globalThis.fetch;
+  t.after(() => (globalThis.fetch = realFetch));
+  const run = async (general) => {
+    resetTranscribeCooldown();
+    globalThis.fetch = async (url, init = {}) => {
+      if (init.method === "DELETE") return jsonResponse(200, {});
+      if (String(url).includes("/interactions")) return jsonResponse(200, interactionReply([]));
+      if (String(url).includes("/upload/")) return new Response("{}", { status: 200, headers: { "x-goog-upload-url": "https://example.com/put" } });
+      if (String(url) === "https://example.com/put") return jsonResponse(200, { file: { name: "files/x", uri: "u", state: "ACTIVE" } });
+      return general();
+    };
+    return await transcribeSegment({ config: { apiKey: "k", baseUrl: "https://generativelanguage.googleapis.com" }, blob: audioBlob() }).then((r) => r, (e) => e);
+  };
+  const say = (text) => () => jsonResponse(200, { candidates: [{ content: { parts: [{ text }] }, finishReason: "STOP" }] });
+  // 같은 모델을 다시 부를 때의 12.5초 간격을 기다리지 않게 시계를 넘긴다.
+  let clock = Date.now();
+  t.mock.method(Date, "now", () => (clock += 60000));
+  assert.equal((await run(say(""))).silent, true);
+  assert.equal((await run(say("(안 들림)"))).silent, true);
+  assert.equal((await run(say("[00:01] 화자1: (안 들림)"))).silent, true);
+  const heard = await run(say("[00:01] 화자1: 수고하셨습니다"));
+  assert.ok(!heard.silent);
+  assert.match(heard.text, /수고하셨습니다/);
+  const denied = await run(() => jsonResponse(400, { error: { message: "bad request" } }));
+  assert.ok(denied instanceof Error);
+  // 머리 정보뿐인 파일은 보내지 않는다.
+  globalThis.fetch = async () => assert.fail("보내면 안 됨");
+  assert.equal((await transcribeSegment({ config: { apiKey: "k", baseUrl: "https://generativelanguage.googleapis.com" }, blob: new Blob(["x"]) })).silent, true);
+});
+
+test("a silent segment does not stop the job: it ends as done, is noted in the transcript, and the next segment joins", async () => {
+  const line = (speaker, text) => ({ speaker, start: 1, end: 2, text });
+  const replies = [
+    { modelId: "gemini-transcribe-1", text: "x", entries: [line("화자1", "잠깐 쉬었다 할까요")] },
+    { modelId: "gemini-transcribe-1", text: "", entries: [], silent: true },
+    { modelId: "gemini-transcribe-1", text: "x", entries: [line("화자1", "다시 시작할게요")] }
+  ];
+  const results = await transcribeSegments({
+    segments: [0, 1, 2].map((index) => ({ index, startSec: index * 780, blob: null })),
+    transcribe: async ({ index }) => replies[index]
+  });
+  assert.deepEqual(results.map((r) => r.state), ["done", "done", "done"]);
+  const t = assembleTranscript(results);
+  assert.deepEqual(t.entries.map((e) => e.text), ["잠깐 쉬었다 할까요", "다시 시작할게요"]);
+  assert.deepEqual(t.sections.map((s) => s.status), ["first", "silent", "unmatched"]);
+  assert.match(transcriptToText(t), /13분부터: 말소리를 찾지 못해 비워 둔 구간/);
+  // 말소리 없음이라고 하지 않은 빈 결과는 지금처럼 실패다.
+  const bad = await transcribeSegments({ segments: [{ index: 0, startSec: 0, blob: null }], transcribe: async () => ({ modelId: "m", text: "형식이 아닌 글" }) });
+  assert.equal(bad[0].state, "failed");
 });

@@ -106,6 +106,24 @@ export function salvageDraftsFromText(rawText) {
   return drafts.length ? { drafts, salvaged: true } : null;
 }
 
+/**
+ * 모델의 답에 초안이 온전히 들어 있는지 본다. 여러 모델에 함께 보낼 때, 먼저 끝났어도 모자란 답이면 다른 모델을 기다리게 한다.
+ * need: 있어야 하는 초안 수. 돌려주는 값: { ok, score } — score는 건질 수 있는 초안 수(0이면 쓸 수 없는 답)
+ */
+export function gradeDraftAnswer({ text, finishReason } = {}, { need = 2 } = {}) {
+  let parsed = null;
+  try {
+    parsed = parseModelJson(text);
+  } catch {
+    // 아래에서 온전히 끝난 초안만 센다
+  }
+  // 길이 한도에서 잘린 답은 초안을 건지는 쪽(salvageDraftsFromText)과 같은 방법으로 센다.
+  const whole = Array.isArray(parsed?.drafts) && finishReason !== "MAX_TOKENS";
+  const drafts = whole ? parsed.drafts : salvageDraftsFromText(text)?.drafts || [];
+  const texts = new Set(drafts.map((d) => sanitizeDraftText(d?.text)).filter(Boolean));
+  return { ok: whole && texts.size >= need, score: texts.size };
+}
+
 export const CRITERIA_KEYS = ["specific", "constructive", "technical"];
 
 /**
@@ -148,10 +166,12 @@ export function normalizeDrafts(rawDrafts, speakers = []) {
     text: sanitizeDraftText(d?.text)
   }));
   const [a, b] = speakers.length >= 2 ? speakers : ["화자1", "화자2"];
-  const find = (from, to) => list.find((d) => d.from === from && d.to === to)?.text || "";
+  const is = (d, from, to) => d?.from === from && d?.to === to;
+  const find = (from, to) => list.find((d) => is(d, from, to))?.text || "";
+  // 방향이 맞는 초안이 없으면 순서로 맞추되, 반대 방향이라고 적힌 초안은 가져오지 않는다.
   return [
-    { from: a, to: b, text: find(a, b) || list[0]?.text || "" },
-    { from: b, to: a, text: find(b, a) || (list[1] && list[1].text !== list[0]?.text ? list[1].text : "") }
+    { from: a, to: b, text: find(a, b) || (is(list[0], b, a) ? "" : list[0]?.text || "") },
+    { from: b, to: a, text: find(b, a) || (list[1] && !is(list[1], a, b) && list[1].text !== list[0]?.text ? list[1].text : "") }
   ];
 }
 

@@ -271,6 +271,7 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
 .role-strip { display: flex; align-items: center; gap: 12px; background: var(--surface); border-radius: var(--radius); padding: 14px 18px; margin-bottom: 12px; }
 .role-strip-text { flex: 1; min-width: 0; }
 .role-strip-text p { margin: 0; }
+.role-strip-text .notice-inline { margin-top: 8px; }
 .role-summary { font-size: 15px; font-weight: 700; }
 .role-evidence { margin-top: 4px; }
 .role-evidence p + p { margin-top: 1px; }
@@ -579,7 +580,7 @@ canvas#waveformCanvas { display: block; width: 100%; height: 72px; border-radius
 
 /* ── 업데이트 내역: 첫 화면의 한 줄과 시트 ── */
 .changelog-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; margin-top: 28px; padding: 14px 22px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; margin-top: 16px; padding: 14px 22px;
   border: 0; border-radius: var(--radius); background: var(--surface); font: inherit; color: var(--text); text-align: left; cursor: pointer;
 }
 .changelog-row:hover { background: var(--surface-alt); }
@@ -722,3 +723,24 @@ body::before {
 .memo-area:hover:not(:focus), .draft-textarea:hover:not(:focus), .refine-input:hover:not(:focus), .pe-area:hover:not(:focus), input[type="password"]:hover:not(:focus) { border-color: var(--border-strong); }
 /* 잠기는 일이 있는 버튼(지시 기본으로 되돌리기)은 잠겼을 때 반응하지 않는다. 주 버튼은 위에서 이미 막았다 */
 .btn-ghost:disabled:hover { background: transparent; }
+
+/* ── 첫 화면: 녹음 시작까지만 한 화면에 채우고, 부가 정보는 선 아래로 내린다 ──
+   156px = 위쪽 막대 + 바닥글 제목 한 줄. 아래에 더 있다는 것이 보이게 상세 로그 제목만 걸친다. 창이 낮으면 그냥 이어진다. */
+#screenHome { display: flex; flex-direction: column; justify-content: center; min-height: calc(100vh - 156px); }
+.app-footer { border-top: 1px solid rgba(255, 255, 255, 0.18); padding-top: 10px; }
+
+/* ── 사용 횟수: 첫 화면 맨 아래 ── */
+.usage-card { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-top: 10px; padding: 14px 22px; border-radius: var(--radius); background: var(--glass); }
+.usage-nums { display: flex; gap: 24px; margin: 0; }
+.usage-nums dt { font-size: 13px; color: var(--text-sub); }
+.usage-nums dd { margin: 0; font-size: 13px; color: var(--text-muted); white-space: nowrap; }
+.usage-nums b { margin-right: 2px; font-size: 20px; font-weight: 700; color: var(--text); }
+.usage-chart { flex: 0 1 330px; min-width: 0; }
+.usage-bars { display: flex; align-items: flex-end; min-height: 50px; margin: 0; padding: 0; list-style: none; }
+.usage-bars li { display: flex; flex: 1; flex-direction: column; align-items: center; padding: 0 1px; }
+.usage-bars span { font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.usage-bars i { width: 100%; border-radius: 3px 3px 0 0; background: var(--primary); }
+.usage-bars i.is-zero { border-radius: 0; background: var(--border-strong); }
+.usage-bars li:hover i:not(.is-zero) { background: var(--primary-hover); }
+.usage-axis { display: flex; justify-content: space-between; margin-top: 3px; font-size: 12px; color: var(--text-sub); }
+@media (max-width: 560px) { .usage-card { flex-direction: column; align-items: stretch; gap: 12px; } .usage-chart { flex-basis: auto; } }

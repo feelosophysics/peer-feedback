@@ -1,0 +1,14 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "usage": {
+      "days": {
+        ".read": true,
+        "$day": {
+          ".write": "$day === 'd' + ((now + 32400000 - (now + 32400000) % 86400000) / 86400000) && newData.isNumber() && newData.val() <= 100 && ((!data.exists() && newData.val() === 1) || (data.exists() && newData.val() === data.val() + 1))"
+        }
+      }
+    }
+  }
+}

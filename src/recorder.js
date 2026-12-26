@@ -104,7 +104,7 @@ export function createRecorder({
         .then(() => store.saveChunk(chunk))
         .catch((e) => onLog?.(`녹음 저장 경고: ${e.message}`, "warn"));
       // 조각 교체는 여기서도 확인한다. 탭이 5분 넘게 가려지면 Chrome이 1초 타이머를 분당 한 번으로 늦춰
-      // 겹침 30초가 사라질 수 있는데, 저장 단위는 타이머가 아니라 녹음기가 내보내는 것이라 그 제한을 받지 않는다.
+      // 겹침이 짧아질 수 있는데, 저장 단위는 타이머가 아니라 녹음기가 내보내는 것이라 그 제한을 받지 않는다.
       advance();
     };
     recorder.start(CHUNK_TIMESLICE_MS);

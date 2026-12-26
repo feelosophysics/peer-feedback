@@ -16,6 +16,12 @@ export const MODEL_SKIP_STORAGE = "peer_feedback_model_skip_v1"; // 하루 한�
 // 모두 지운 뒤 페이지를 새로 열 때 한 번 보여 줄 알림(sessionStorage): { message, level }
 export const FLASH_STORAGE = "peer_feedback_flash_v1";
 
+// 사용 횟수를 세는 Firebase Realtime Database 주소(비밀값 아님, 접근은 규칙이 막는다). 비우면 세지도 보여 주지도 않는다.
+export const USAGE_DB_URL = "https://peer-feedback-log-default-rtdb.asia-southeast1.firebasedatabase.app";
+export const USAGE_MIN_RECORDING_SEC = 60; // 잘못 눌렀거나 시험 삼아 한 짧은 녹음은 세지 않는다
+// 하루에 셀 수 있는 최대 횟수. 막는 것은 저장하는 쪽 규칙(firebase/database.rules.json)이라 바꿀 때 두 곳을 함께 고친다.
+export const USAGE_DAILY_CAP = 100;
+
 export const CHUNK_TIMESLICE_MS = 5000; // 5초마다 녹음 조각을 저장
 export const AUDIO_BITRATE_BPS = 24000; // 24kbps 말소리 녹음 (1시간 약 11MB)
 // 녹음 상한: 여러 사람이 쓰는 PC에서 끄는 걸 잊은 녹음이 계속 돌지 않게, 이만큼 녹음하면 저절로 끝내고 정리한다.
@@ -28,10 +34,10 @@ export const MAX_PAUSE_MS = 2 * 60 * 60 * 1000;
 
 // 긴 녹음은 이 길이마다 독립된 파일(조각)로 나눠 받아적는다. 받아적기 전용 모델은 화자 분리를 켜면 요청당 15분까지라,
 // 녹음 조각(길이+겹침 = 14분)이 15분 안에 들고 녹음기 시각 오차에도 여유가 남게 정했다.
-export const SEGMENT_SECONDS = 13 * 60 + 30;
+export const SEGMENT_SECONDS = 12 * 60;
 // 다음 조각은 이만큼 일찍 시작해 경계를 두 조각이 함께 담는다(잘린 발언 보존·화자 라벨 잇기용).
-// 겹친 구간에서 두 사람이 모두 말해야 라벨을 확실히 이을 수 있어 넉넉히 둔다.
-export const SEGMENT_OVERLAP_SECONDS = 30;
+// 겹친 구간에서 말한 사람만 라벨을 확실히 이을 수 있어 넉넉히 둔다(30초면 팀 미션에서 조용했던 사람의 번호가 자주 새로 붙었다).
+export const SEGMENT_OVERLAP_SECONDS = 2 * 60;
 // 다음 조각을 받아적을 때 글로 넘겨줄 앞 조각의 마지막 줄 수
 export const SEGMENT_CONTEXT_LINES = 10;
 

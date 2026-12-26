@@ -3,6 +3,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { GEMINI_ANALYSIS_MODELS, GEMINI_ANALYSIS_THINKING_LEVELS, GEMINI_ANALYSIS_TOGETHER } from "../src/constants.js";
 import { partialDraftTexts, raceGemini, readSseJson } from "../src/gemini-race.js";
+import { analyzeConversation } from "../src/pipeline.js";
+import { normalizeDrafts } from "../src/utils.js";
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const sse = (obj) => `data: ${JSON.stringify(obj)}\n\n`;
@@ -375,4 +377,43 @@ test("SSE reader joins events split across reads", async () => {
 test("partial draft texts are read from unfinished JSON", () => {
   assert.deepEqual(partialDraftTexts('{"drafts":[{"from":"화자1","text":"줄1\\n줄2"},{"text":"쓰는 중\\'), ["줄1\n줄2", "쓰는 중"]);
   assert.deepEqual(partialDraftTexts('{"roles":[]'), []);
+});
+
+const draftJson = (...texts) =>
+  JSON.stringify({ drafts: texts.map((text, i) => (i === 0 ? { from: "화자1", to: "화자2", text } : { from: "화자2", to: "화자1", text })) });
+const stop = (text, finishReason = "STOP") => ({ candidates: [{ content: { parts: [{ text }] }, finishReason }] });
+const talk = [{ speaker: "화자1", text: "안녕하세요" }, { speaker: "화자2", text: "네" }];
+/** 초안을 세 모델에 함께 보낸다. plan: 모델별 [끝나는 때(ms), 답, finishReason] 또는 { delay, status } */
+async function draftWith(plan, logs = [], timings = []) {
+  const calls = [];
+  const scenario = Object.fromEntries(Object.entries(plan).map(([m, p]) => [m, Array.isArray(p) ? { chunks: [[p[0], stop(p[1], p[2])]] } : p]));
+  const generate = (prompt, { accept } = {}) =>
+    raceGemini({ ...opts, prompt, accept, together: 3, firstToFinish: true, models: Object.keys(plan), onLog: (m) => logs.push(m), onTiming: (e) => timings.push(e), fetchImpl: fakeFetch(scenario, calls) });
+  return { res: await analyzeConversation({ entries: talk, generate }), calls: calls.map((c) => c.model) };
+}
+
+test("a broken or one-draft answer that finishes first does not win: the other models are kept running", async () => {
+  const cut = draftJson("첫 초안", "둘째 초안").slice(0, -12);
+  for (const first of [['{"drafts": [ {"from": "화자1"', "STOP"], [draftJson("첫 초안"), "STOP"], [cut, "MAX_TOKENS"]]) {
+    const logs = [];
+    const timings = [];
+    const { res, calls } = await draftWith({ m1: [5, ...first], m2: [60, draftJson("좋은 A", "좋은 B")], m3: [300, draftJson("늦음", "늦음2")] }, logs, timings);
+    assert.equal(res.modelId, "m2");
+    assert.deepEqual(res.drafts.map((d) => d.text), ["좋은 A", "좋은 B"]);
+    assert.deepEqual(calls, ["m1", "m2", "m3"]); // 한 번 보낸 것으로 끝난다
+    assert.ok(logs.some((l) => /^m1의 답이 온전하지 않아/.test(l)));
+    assert.equal(timings.find((e) => e.model === "m1").status, "답이 온전하지 않음");
+  }
+});
+
+test("when no model gives a whole answer, the one with the most drafts is used; with nothing usable it fails", async () => {
+  const { res } = await draftWith({ m1: [5, "깨짐"], m2: [10, draftJson("하나")], m3: { delay: 20, status: 503 } });
+  assert.equal(res.modelId, "m2");
+  assert.deepEqual(res.drafts.map((d) => d.text), ["하나", ""]);
+  await assert.rejects(draftWith({ m1: [5, "깨짐"], m2: [6, "{}"], m3: [7, "[]"] }), /답이 온전하지 않음/);
+});
+
+test("a single draft written in the other direction is not shown as the first person's draft", () => {
+  const drafts = normalizeDrafts([{ from: "화자2", to: "화자1", text: "B가 A에게" }], ["화자1", "화자2"]);
+  assert.deepEqual(drafts.map((d) => d.text), ["", "B가 A에게"]);
 });

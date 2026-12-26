@@ -5,6 +5,8 @@
 import { SEGMENT_OVERLAP_SECONDS } from "./constants.js";
 
 const HEAD_TAIL_LINES = 15; // 겹침을 찾아볼 앞 조각 끝·다음 조각 앞의 줄 수
+// 일반 모델이 적은 시각은 짐작이라 겹친 구간 앞뒤로 이만큼 넓혀 견준다.
+const TEXT_WINDOW_MARGIN_SEC = 15;
 const MATCH_THRESHOLD = 0.6;
 
 /** 비교용 글: 공백·문장부호를 빼고 소문자로 */
@@ -43,9 +45,16 @@ export function textSimilarity(a, b) {
 }
 
 /** 겹친 구간에서 같은 말끼리 짝을 찾는다(순서를 지키는 짝만). 돌려주는 값: [{ i, j, score }] (i: 앞 조각, j: 다음 조각) */
-export function findOverlapPairs(prevEntries, nextEntries) {
-  const tailStart = Math.max(0, prevEntries.length - HEAD_TAIL_LINES);
-  const headEnd = Math.min(nextEntries.length, HEAD_TAIL_LINES);
+export function findOverlapPairs(prevEntries, nextEntries, { windowStart = null, windowEnd = null } = {}) {
+  let tailStart = Math.max(0, prevEntries.length - HEAD_TAIL_LINES);
+  let headEnd = Math.min(nextEntries.length, HEAD_TAIL_LINES);
+  // 겹침이 길면 겹친 줄이 HEAD_TAIL_LINES보다 많다. 시각이 있으면 겹친 구간의 줄을 모두 견준다(빠뜨리면 같은 말이 두 번 남는다).
+  if (Number.isFinite(windowStart) && Number.isFinite(windowEnd)) {
+    const from = prevEntries.findIndex((e) => Number.isFinite(e.start) && (e.end ?? e.start) >= windowStart - TEXT_WINDOW_MARGIN_SEC);
+    if (from >= 0) tailStart = Math.min(tailStart, from);
+    const to = nextEntries.findLastIndex((e) => Number.isFinite(e.start) && e.start <= windowEnd + TEXT_WINDOW_MARGIN_SEC);
+    headEnd = Math.max(headEnd, to + 1);
+  }
   const pairs = [];
   let minI = tailStart;
   for (let j = 0; j < headEnd; j++) {
@@ -66,11 +75,11 @@ export function findOverlapPairs(prevEntries, nextEntries) {
  * 짝지은 줄의 화자 라벨로 다음 조각 라벨 → 앞 조각 라벨 대응을 정한다.
  * status: "matched"(짝이 있고 대응이 한결같음) | "conflict"(짝끼리 대응이 어긋남) | "unmatched"(짝 없음: 라벨을 그대로 둠)
  */
-export function inferLabelMapping(prevEntries, nextEntries, pairs) {
+export function inferLabelMapping(prevEntries, nextEntries, pairs, { team = false } = {}) {
   const nextLabels = [...new Set(nextEntries.map((e) => e.speaker))];
   const prevLabels = [...new Set(prevEntries.map((e) => e.speaker))];
   const identity = Object.fromEntries(nextLabels.map((l) => [l, l]));
-  if (pairs.length === 0) return { mapping: identity, status: "unmatched" };
+  if (pairs.length === 0) return { mapping: team ? teamFreshMapping(prevLabels, nextLabels) : identity, status: "unmatched" };
 
   const votes = {};
   for (const { i, j } of pairs) {
@@ -79,11 +88,55 @@ export function inferLabelMapping(prevEntries, nextEntries, pairs) {
     votes[from] ||= {};
     votes[from][to] = (votes[from][to] || 0) + 1;
   }
-  return mappingFromVotes(votes, prevLabels, nextLabels);
+  return mappingFromVotes(votes, prevLabels, nextLabels, { team });
+}
+
+/** 앞까지 쓰인 "화자N"과 겹치지 않는 새 라벨을 차례로 내준다. */
+function freshLabelMaker(prevLabels) {
+  let n = Math.max(0, ...prevLabels.map((l) => Number(String(l).match(/^화자(\d+)$/)?.[1] || 0)));
+  return () => `화자${++n}`;
+}
+
+/**
+ * 팀 모드의 라벨 대응: 이어지지 않은 다음 조각 라벨은 늘 새 번호를 받는다.
+ * 여러 사람이 말하면 겹친 구간에서 침묵한 사람이 많아, "같은 번호 그대로"나 "남은 라벨끼리"로 이으면 다른 사람끼리 합쳐진다.
+ * 같은 사람이 두 번호로 갈라지는 것은 감수한다(멘토 번호는 모델이 여러 개 고른다). 합쳐진 사람은 되돌릴 수 없다.
+ * 한 앞 라벨에 다음 라벨 둘이 표를 던지면 표가 많은 쪽만 잇는다.
+ */
+function teamMappingFromVotes(votes, prevLabels, nextLabels) {
+  const fresh = freshLabelMaker(prevLabels);
+  const ranked = Object.entries(votes)
+    .map(([from, counts]) => {
+      const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+      return { from, to: sorted[0][0], n: sorted[0][1], mixed: sorted.length > 1 };
+    })
+    .sort((a, b) => b.n - a.n);
+  const mapping = {};
+  const taken = new Set();
+  let conflict = false;
+  for (const { from, to, mixed } of ranked) {
+    if (mixed) conflict = true;
+    if (taken.has(to)) {
+      conflict = true;
+      mapping[from] = fresh();
+    } else {
+      mapping[from] = to;
+      taken.add(to);
+    }
+  }
+  for (const l of nextLabels) if (!(l in mapping)) mapping[l] = fresh();
+  return { mapping, status: conflict ? "conflict" : "matched" };
+}
+
+/** 이어 볼 근거가 없을 때(짝 없음·앞 조각 빠짐) 팀 모드에서는 모든 라벨에 새 번호를 준다. */
+function teamFreshMapping(prevLabels, nextLabels) {
+  const fresh = freshLabelMaker(prevLabels);
+  return Object.fromEntries(nextLabels.map((l) => [l, fresh()]));
 }
 
 /** 짝의 투표(votes[다음 라벨][앞 라벨] = 표 수)로 라벨 대응을 정한다. 겹친 구간에서 말하지 않은 라벨은 두 사람 대화면 남은 라벨끼리 잇는다. */
-function mappingFromVotes(votes, prevLabels, nextLabels) {
+function mappingFromVotes(votes, prevLabels, nextLabels, { team = false } = {}) {
+  if (team) return teamMappingFromVotes(votes, prevLabels, nextLabels);
   const mapping = {};
   let conflict = false;
   for (const [from, counts] of Object.entries(votes)) {
@@ -204,7 +257,7 @@ function keepWords(entry, test) {
  * 단어 시각으로 다음 조각을 잇는다: 겹친 구간의 같은 단어로 화자 라벨을 맞추고, 그 구간에서 가장 오래 쉰 곳을 잘라
  * 앞은 앞 조각, 뒤는 다음 조각의 단어를 쓴다. 짝이 모자라면 null(글 비교로 잇게 함).
  */
-function appendByWordTime(prevEntries, rawShifted, { windowStart, windowEnd }) {
+function appendByWordTime(prevEntries, rawShifted, { windowStart, windowEnd, team = false }) {
   const prevWindow = wordsInWindow(prevEntries, windowStart, windowEnd);
   if (prevWindow.length === 0) return null;
   // 녹음 조각의 시작 시각은 1초 단위로 재고 녹음기 시작 지연도 있어 몇 초 어긋날 수 있다. 같은 글자 단어의 시각 차이로 먼저 보정한다.
@@ -222,7 +275,7 @@ function appendByWordTime(prevEntries, rawShifted, { windowStart, windowEnd }) {
   }
   const prevLabels = [...new Set(prevEntries.map((e) => e.speaker))];
   const nextLabels = [...new Set(shifted.map((e) => e.speaker))];
-  const { mapping, status } = mappingFromVotes(votes, prevLabels, nextLabels);
+  const { mapping, status } = mappingFromVotes(votes, prevLabels, nextLabels, { team });
 
   const cutAt = chooseCutTime(prevWindow, windowStart, windowEnd);
   const kept = [];
@@ -257,7 +310,7 @@ function appendByWordTime(prevEntries, rawShifted, { windowStart, windowEnd }) {
  * 앞까지 이어 붙인 줄(prevEntries)에 다음 조각의 줄을 잇는다. next의 시각은 그 조각 시작 기준이라 offsetSec를 더한다.
  * 돌려주는 값: { entries, status, mapping, dropped }
  */
-export function appendSegment(prevEntries, nextEntries, { offsetSec = 0, section = 0, afterGap = false, overlapSec = SEGMENT_OVERLAP_SECONDS } = {}) {
+export function appendSegment(prevEntries, nextEntries, { offsetSec = 0, section = 0, afterGap = false, overlapSec = SEGMENT_OVERLAP_SECONDS, team = false } = {}) {
   const shift = (t) => (Number.isFinite(t) ? t + offsetSec : null);
   const shifted = nextEntries.map((e) => ({
     ...e,
@@ -269,13 +322,18 @@ export function appendSegment(prevEntries, nextEntries, { offsetSec = 0, section
   if (prevEntries.length === 0) return { entries: shifted, status: "first", mapping: {}, dropped: 0 };
   if (afterGap) {
     // 빈 조각 뒤라 겹친 녹음이 없다. 앞 대본 끝줄을 글로 주어 라벨을 이어 쓰게 했으므로 그대로 믿되, 확인 표시를 남긴다.
+    if (team) {
+      // 팀 모드: 받아적기 전용 모델은 조각마다 번호를 새로 매기므로, 근거 없이 같은 번호로 이으면 다른 사람이 합쳐진다.
+      const mapping = teamFreshMapping([...new Set(prevEntries.map((e) => e.speaker))], [...new Set(shifted.map((e) => e.speaker))]);
+      return { entries: [...prevEntries, ...shifted.map((e) => ({ ...e, speaker: mapping[e.speaker] || e.speaker }))], status: "gap", mapping, dropped: 0 };
+    }
     return { entries: [...prevEntries, ...shifted], status: "gap", mapping: {}, dropped: 0 };
   }
   // 두 조각 모두 단어 시각이 있으면(받아적기 전용 모델) 시각으로 잇는다. 짝이 너무 적으면 글 비교로 돌아간다.
-  const byTime = appendByWordTime(prevEntries, shifted, { windowStart: offsetSec, windowEnd: offsetSec + overlapSec });
+  const byTime = appendByWordTime(prevEntries, shifted, { windowStart: offsetSec, windowEnd: offsetSec + overlapSec, team });
   if (byTime) return byTime;
-  const pairs = findOverlapPairs(prevEntries, shifted);
-  const { mapping, status } = inferLabelMapping(prevEntries, shifted, pairs);
+  const pairs = findOverlapPairs(prevEntries, shifted, { windowStart: offsetSec, windowEnd: offsetSec + overlapSec });
+  const { mapping, status } = inferLabelMapping(prevEntries, shifted, pairs, { team });
   const relabeled = shifted.map((e) => ({ ...e, speaker: mapping[e.speaker] || e.speaker }));
   const merged = prevEntries.map((e) => ({ ...e }));
   let cut = 0;
@@ -292,23 +350,35 @@ export function appendSegment(prevEntries, nextEntries, { offsetSec = 0, section
 /**
  * 조각별 받아적기 결과를 하나로 잇는다. segments: [{ index, startSec, entries | null(실패·미완) }]
  * 돌려주는 값: { entries: [{ speaker, start, end, text, section }], sections: [{ index, startSec, status, missing }] }
- * status: first | matched | conflict | unmatched | gap | missing — conflict·unmatched·gap은 화면에서 확인을 권한다.
+ * status: first | matched | conflict | unmatched | gap | missing | silent — conflict·unmatched·gap은 화면에서 확인을 권한다.
+ * silent: 받아적었지만 말소리가 없는 조각(entries가 빈 배열).
+ * team: 팀 미션이면 이어지지 않은 라벨에 새 번호를 준다(teamMappingFromVotes).
  */
-export function mergeSegments(segments = []) {
+export function mergeSegments(segments = [], { team = false } = {}) {
   const ordered = [...segments].sort((a, b) => a.index - b.index);
   let entries = [];
   const sections = [];
   let afterGap = false;
+  let afterSilent = false;
   for (const seg of ordered) {
     if (!Array.isArray(seg.entries)) {
       sections.push({ index: seg.index, startSec: seg.startSec, status: "missing", missing: true });
       afterGap = entries.length > 0;
+      afterSilent = false;
       continue;
     }
-    const res = appendSegment(entries, seg.entries, { offsetSec: seg.startSec || 0, section: seg.index, afterGap });
+    if (seg.entries.length === 0) {
+      // 겹친 구간에도 말이 없으니 다음 조각은 빠진 조각 뒤처럼 잇는다(앞쪽의 비슷한 말과 잘못 짝짓지 않게).
+      sections.push({ index: seg.index, startSec: seg.startSec, status: "silent", missing: false });
+      afterSilent = !afterGap;
+      afterGap = entries.length > 0;
+      continue;
+    }
+    const res = appendSegment(entries, seg.entries, { offsetSec: seg.startSec || 0, section: seg.index, afterGap, team });
     entries = res.entries;
-    sections.push({ index: seg.index, startSec: seg.startSec, status: res.status, missing: false, dropped: res.dropped });
+    sections.push({ index: seg.index, startSec: seg.startSec, status: res.status === "gap" && afterSilent ? "unmatched" : res.status, missing: false, dropped: res.dropped });
     afterGap = false;
+    afterSilent = false;
   }
   // 단어 시각은 조각 잇기에만 쓰므로 이은 대본에는 남기지 않는다.
   return { entries: entries.map(({ words, ...e }) => e), sections };
