@@ -3,6 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- 연결할 수 있는 곳은 Gemini와 Firebase(횟수·방명록)뿐이고, 이 저장소의 코드만 실행한다. script-src의 sha256은 맨 아래 인라인 스크립트, blob:은 실시간 받아적기의 오디오 처리기다. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob: 'sha256-Rva7Ne3w6ETxr5Oe2LS5G8ZzMnYPeD0xjww5lBxc8xQ='; style-src 'self'; img-src 'self' data:; connect-src 'self' https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com https://peer-feedback-log-default-rtdb.asia-southeast1.firebasedatabase.app; base-uri 'none'; form-action 'none'" />
   <title>동료평가 피드백</title>
   <link id="appIcon" rel="icon" type="image/svg+xml" href="data:," />
   <link rel="stylesheet" href="./styles.css" />
@@ -298,7 +300,7 @@
           <form id="gbForm" class="gb-form">
             <textarea id="gbText" class="refine-input" rows="1" placeholder="아무 말이나 남겨 보세요" aria-label="방명록에 남길 글"></textarea>
             <div class="gb-tools">
-              <span class="gb-who"><span id="gbName"></span><input id="gbNameInput" class="hidden" type="text" maxlength="12" autocomplete="off" aria-label="별명" /> <button id="btnGbName" class="btn-link" type="button">바꾸기</button></span>
+              <span class="gb-who"><span id="gbName"></span> <button id="btnGbName" class="btn-link" type="button" aria-label="별명 다시 뽑기">다시 뽑기</button></span>
               <span id="gbCount" class="gb-count"></span>
               <button id="btnGbPost" class="btn-primary btn-sm" type="submit">올리기</button>
             </div>

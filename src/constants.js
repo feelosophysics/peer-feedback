@@ -26,7 +26,19 @@ export const USAGE_DAILY_CAP = 100;
 export const GUESTBOOK_SLOTS = 20; // 한꺼번에 올릴 수 있는 글 수
 export const GUESTBOOK_SLOT_MS = 18 * 60 * 1000; // 찬 자리가 하나씩 비는 간격(하루 약 100개)
 export const GUESTBOOK_TEXT_MAX = 200;
-export const GUESTBOOK_NAME_MAX = 12;
+// 이모지 [저장할 이름, 모양, 읽어 줄 이름]. 순서대로 보인다.
+export const GUESTBOOK_EMOJI = [
+  ["laugh", "😂", "웃겨요"],
+  ["heart", "❤️", "좋아요"],
+  ["up", "👍", "최고예요"],
+  ["sad", "😢", "슬퍼요"],
+  ["wave", "🌊", "파도"],
+  ["whale", "🐳", "고래"],
+  ["anchor", "⚓", "닻"]
+];
+export const GUESTBOOK_EMOJI_SLOTS = 100; // 방명록 전체에서 한꺼번에 누를 수 있는 횟수
+export const GUESTBOOK_EMOJI_SLOT_MS = 60 * 1000; // 찬 횟수가 하나씩 비는 간격
+export const GUESTBOOK_EMOJI_PER_POST = 10; // 한 사람이 글 하나에 누를 수 있는 횟수(일곱 가지 합계). 로그인이 없어 화면에서만 막는다.
 
 export const CHUNK_TIMESLICE_MS = 5000; // 5초마다 녹음 조각을 저장
 export const AUDIO_BITRATE_BPS = 24000; // 24kbps 말소리 녹음 (1시간 약 11MB)

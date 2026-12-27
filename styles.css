@@ -768,7 +768,6 @@ body::before {
 .gb-form:not(.is-open) .gb-tools, .gb-form:not(.is-open) .gb-note { display: none; }
 .gb-tools { display: flex; align-items: center; gap: 12px; margin-top: 10px; font-size: 14px; color: var(--text-muted); }
 .gb-who { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
-.gb-who input { width: 150px; padding: 5px 9px; border: 1.5px solid var(--border-strong); border-radius: 8px; font: inherit; color: var(--text); }
 .gb-count { margin-left: auto; font-size: 13px; color: var(--text-sub); font-variant-numeric: tabular-nums; }
 .gb-note { margin: 10px 0 0; font-size: 13px; line-height: 1.5; color: var(--text-sub); }
 .gb-error { margin: 8px 0 0; font-size: 13px; color: var(--danger); }
@@ -779,7 +778,18 @@ body::before {
 .gb-list li { padding: 12px 0; border-bottom: 1px solid var(--border); }
 .gb-list li:last-child { border-bottom: 0; }
 .gb-head { display: flex; align-items: baseline; gap: 8px; font-size: 13px; }
-.gb-head time { color: var(--text-sub); }
+.gb-head time, .gb-no { color: var(--text-sub); }
 .gb-list p { margin: 3px 0 0; font-size: 15px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gb-emoji { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.gb-emoji button { display: inline-flex; align-items: center; height: 30px; padding: 0 10px; border: 0; border-radius: 999px; background: var(--bg); font: inherit; font-size: 14px; line-height: 1; font-variant-numeric: tabular-nums; color: var(--text-muted); cursor: pointer; }
+.gb-emoji button:hover:not(:disabled) { background: var(--border); }
+.gb-emoji button.is-mine { background: var(--primary-soft); font-weight: 600; color: var(--primary-hover); }
+.gb-emoji button:disabled { opacity: 0.7; cursor: default; }
+.gb-pick { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--border-strong); }
+.gb-pick button { height: 26px; padding: 0 8px; }
+.gb-pick button:not(.is-mine):not(:hover) { background: transparent; }
+.gb-emoji .gb-add { font-size: 13px; color: var(--text-sub); }
+.gb-emoji-note { font-size: 13px; color: var(--text-sub); }
+.gb-emoji-note:empty { display: none; }
 .gb-nav { display: flex; gap: 16px; font-size: 14px; }
 .result-ready { position: sticky; bottom: 16px; z-index: 10; display: flex; align-items: center; justify-content: center; gap: 14px; width: fit-content; margin: 16px auto 0; padding: 10px 12px 10px 20px; border-radius: 999px; background: var(--surface); box-shadow: 0 6px 24px rgba(11, 42, 85, 0.35); font-size: 15px; font-weight: 600; }

@@ -16,11 +16,30 @@
       },
       "gate": {
         ".read": true,
-        ".write": "newData.parent().child('closed').val() !== true && newData.child('t').isNumber() && newData.child('last').isString() && newData.child('last').val().matches(/^[A-Za-z0-9_-]{20}$/) && newData.child('t').val() >= now + 780000 && newData.child('t').val() <= now + 21600000 && (newData.child('t').val() <= now + 1380000 || (data.exists() && newData.child('t').val() <= data.child('t').val() + 1080000)) && (!data.exists() || newData.child('t').val() >= data.child('t').val() + 1080000) && !data.parent().child('posts').child(newData.child('last').val()).exists() && newData.parent().child('posts').child(newData.child('last').val()).exists()",
+        ".write": "newData.parent().child('closed').val() !== true && newData.child('t').isNumber() && newData.child('last').isString() && newData.child('last').val().matches(/^[A-Za-z0-9_-]{20}$/) && newData.child('t').val() >= now + 780000 && newData.child('t').val() <= now + 21600000 && (newData.child('t').val() <= now + 1380000 || (data.exists() && newData.child('t').val() <= data.child('t').val() + 1080000)) && (!data.exists() || newData.child('t').val() >= data.child('t').val() + 1080000) && !data.parent().child('posts').child(newData.child('last').val()).exists() && newData.parent().child('posts').child(newData.child('last').val()).exists() && newData.child('n').val() === (data.child('n').exists() ? data.child('n').val() : 0) + 1",
+        "n": {
+          ".validate": "newData.isNumber()"
+        },
         "t": {
           ".validate": "newData.isNumber()"
         },
         "last": {
+          ".validate": "newData.isString()"
+        },
+        "$other": {
+          ".validate": false
+        }
+      },
+      "emojiGate": {
+        ".read": true,
+        ".write": "newData.parent().child('closed').val() !== true && newData.child('t').isNumber() && newData.child('post').isString() && newData.child('post').val().matches(/^[A-Za-z0-9_-]{20}$/) && newData.child('kind').isString() && newData.child('kind').val().matches(/^(laugh|heart|up|sad|wave|whale|anchor)$/) && newData.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).isNumber() && (newData.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).val() - (data.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).exists() ? data.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).val() : 0)) >= 1 && (newData.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).val() - (data.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).exists() ? data.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).val() : 0)) <= 10 && newData.child('t').val() >= now + (newData.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).val() - (data.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).exists() ? data.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).val() : 0)) * 60000 - 300000 && newData.child('t').val() <= now + 6000000 && (newData.child('t').val() <= now + (newData.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).val() - (data.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).exists() ? data.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).val() : 0)) * 60000 + 300000 || (data.exists() && newData.child('t').val() <= data.child('t').val() + (newData.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).val() - (data.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).exists() ? data.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).val() : 0)) * 60000)) && (!data.exists() || newData.child('t').val() >= data.child('t').val() + (newData.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).val() - (data.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).exists() ? data.parent().child('posts').child(newData.child('post').val()).child('emoji').child(newData.child('kind').val()).val() : 0)) * 60000)",
+        "t": {
+          ".validate": "newData.isNumber()"
+        },
+        "post": {
+          ".validate": "newData.isString()"
+        },
+        "kind": {
           ".validate": "newData.isString()"
         },
         "$other": {
@@ -32,15 +51,24 @@
         ".indexOn": "at",
         "$id": {
           ".write": "!data.exists() && newData.exists() && newData.parent().parent().child('gate').child('last').val() === $id && data.parent().parent().child('gate').child('last').val() !== $id",
-          ".validate": "newData.hasChildren(['name', 'text', 'at'])",
-          "name": {
-            ".validate": "newData.isString() && newData.val().length <= 12 && newData.val().matches(/\\S/)"
+          ".validate": "newData.hasChildren(['no', 'who', 'text', 'at']) && (data.exists() || !newData.child('emoji').exists())",
+          "no": {
+            ".validate": "newData.val() === newData.parent().parent().parent().child('gate').child('n').val()"
+          },
+          "who": {
+            ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() < 100"
           },
           "text": {
-            ".validate": "newData.isString() && newData.val().length <= 200 && newData.val().matches(/\\S/)"
+            ".validate": "newData.isString() && newData.val().length <= 200 && newData.val().replace(' ', '').length > 0"
           },
           "at": {
             ".validate": "newData.val() === now"
+          },
+          "emoji": {
+            "$kind": {
+              ".write": "data.parent().parent().child('at').exists() && newData.isNumber() && newData.parent().parent().parent().parent().child('emojiGate').child('post').val() === $id && newData.parent().parent().parent().parent().child('emojiGate').child('kind').val() === $kind && (!data.parent().parent().parent().parent().child('emojiGate').exists() || newData.parent().parent().parent().parent().child('emojiGate').child('t').val() > data.parent().parent().parent().parent().child('emojiGate').child('t').val())",
+              ".validate": "newData.isNumber() && newData.val() % 1 === 0"
+            }
           },
           "$other": {
             ".validate": false
