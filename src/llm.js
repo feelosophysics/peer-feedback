@@ -6,7 +6,14 @@ import { createModelSkipMemory } from "./model-limits.js";
 import { transcribeWithDedicatedModel } from "./provider-transcribe.js";
 import { raceGemini } from "./gemini-race.js";
 import { parseLabeledTranscript } from "./transcript.js";
-import { GEMINI_ANALYSIS_THINKING_LEVELS, GEMINI_ANALYSIS_TOGETHER, TRANSCRIBE_MODEL } from "./constants.js";
+import {
+  GEMINI_ANALYSIS_RETRY_BUSY,
+  GEMINI_ANALYSIS_THINKING_LEVELS,
+  GEMINI_ANALYSIS_TOGETHER,
+  GEMINI_ANALYSIS_WAVE,
+  GEMINI_ANALYSIS_WAVE_MS,
+  TRANSCRIBE_MODEL
+} from "./constants.js";
 
 let skipMemory = null;
 /** 하루 한도·없는 모델을 건너뛰는 기억(이 브라우저에 하나). 저장소가 없는 환경이면 null */
@@ -28,7 +35,7 @@ export function canTranscribeAudio(config) {
 /** 프롬프트로 JSON 글을 받는다. accept: 답이 온전한지 보는 함수(raceGemini 참고). 돌려주는 값: { modelId, text, finishReason } */
 export async function generateJson({ config, prompt, accept = null, signal, onLog, onModelUsed, onTiming = null, onPartial = null }) {
   const provider = providerOf(config);
-  // 스트리밍으로 받으며 앞 모델들을 한꺼번에 보내고, 모두 조용하면 보험 모델도 더한다(gemini-race.js).
+  // 스트리밍으로 받으며 앞 모델들을 먼저 보내고, 45초 안에 끝난 답이 없으면 나머지를 더한다(gemini-race.js).
   if (provider === "gemini") {
     return await raceGemini({
       apiKey: config.apiKey,
@@ -37,6 +44,9 @@ export async function generateJson({ config, prompt, accept = null, signal, onLo
       json: true,
       thinkingLevels: GEMINI_ANALYSIS_THINKING_LEVELS,
       together: GEMINI_ANALYSIS_TOGETHER,
+      nextWave: GEMINI_ANALYSIS_WAVE,
+      nextWaveMs: GEMINI_ANALYSIS_WAVE_MS,
+      retryBusyModels: GEMINI_ANALYSIS_RETRY_BUSY,
       firstToFinish: true,
       accept,
       signal,

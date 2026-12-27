@@ -3,7 +3,7 @@
 // - user:   미션 참고·대본처럼 이번 대화에서 온 자료
 // 빌더는 모두 { system, user } 객체를 돌려준다(웹 LLM용만 한 덩어리 글).
 
-import { DRAFT_CHAR_LIMIT, DRAFT_TARGET_CHARS } from "./constants.js";
+import { DRAFT_CHAR_LIMIT, DRAFT_TARGET_CHARS, SUMMARY_MAX_POINTS, SUMMARY_MAX_TODOS, SUMMARY_MAX_TOPICS } from "./constants.js";
 
 export const ROLE_BLOCK = `당신은 동료평가 대화를 정리해 피드백 초안을 쓰고, 두 사람이 서로 알아듣기 쉽게 말했는지 관찰하는 도우미입니다.`;
 
@@ -178,9 +178,21 @@ ${team ? "멘토와 팀원 모두를" : "두 사람 모두를"} 관찰합니다.
 - flow: 대화를 처음부터 끝까지 이어지는 구간으로 나눕니다. 구간이 시작하는 줄 번호와 종류만 적고, 첫 구간은 1번 줄에서 시작합니다. 종류는 "미션"(미션·제출물·코드·개념을 설명하고 묻는 이야기), "칭찬·비판"(상대의 작업에 대해 잘한 점·아쉬운 점·다음 제안을 말한 이야기), "스몰톡"(인사, 진행 확인, 미션과 상관없는 이야기) 셋 중 하나입니다. 한두 줄짜리 짧은 끼어듦은 앞 구간에 붙입니다.
 - questions: 상대의 답이나 반응을 청하는 말입니다. 물음표가 없어도 상대 의견을 청하는 완곡한 추측은 질문이고, 답을 청하지 않는 혼잣말·수사적 표현은 질문이 아닙니다. 진행 확인("화면 보이세요?") 같은 질문은 빼고, 대화 내용에 관한 질문만 적습니다.
   - answered: 상대가 그 질문에 실제로 답했으면 true, 다른 이야기로 넘어가거나 답하지 못했으면 false입니다.
+  - ask: answered가 false일 때만, 무엇을 물었는지 앞뒤 대화를 보고 한 줄로 풀어 적습니다(예: "파일마다 따로 요약해 합치는 방법을 해 봤는지"). true이면 빈 문자열입니다.
 - confusions: 듣는 사람이 앞의 말을 이해하지 못했거나 확인이 필요해 되묻거나 다시 확인한 줄입니다(예: "그 두 번째 거요?", "무슨 뜻이에요?", "다시 한번만요"). 맞장구는 빼고, 동의를 구하는 질문도 빼고, 상대 말의 뜻·대상을 되짚는 것만 적습니다.
 - feedbacks: 상대의 작업·설명에 대해 잘한 점·아쉬운 점·제안을 말한 줄입니다. grounded는 대화 속 구체적 장면·코드·말을 근거로 들었으면 true, "전체적으로 좋았어요"처럼 근거가 없으면 false입니다. nextAction은 상대가 다음에 해 볼 행동까지 말했으면 true입니다.
 - explanations: 개념·기술의 이름만 말하지 않고 그것이 무엇인지, 왜·어떻게 동작하는지까지 설명한 줄입니다. term에는 그 개념 이름을 적고, [미션 참고]의 용어 목록에 있는 개념이면 목록의 표기를 그대로 씁니다.`;
+}
+
+// 대화 요약(주제별 회의록). 이름표와 시각은 모델이 쓰지 않고, 줄 번호를 받아 화면이 대본에서 찾아 붙인다.
+export function summaryRules({ team = false } = {}) {
+  return `[대화 요약 규칙 — ${team ? "멘토와 팀" : "두 사람"}이 함께 보는 회의록, 초안에는 넣지 않음]
+- 초안에 담지 않은 이야기까지 대화 전체를 이야기한 순서대로 주제별로 정리합니다. 대본에 있는 내용만 쓰고, 좋고 나쁨을 새로 판단하지 않습니다. 말하다가 바로잡은 내용은 바로잡은 뒤의 내용만 씁니다. 말한 사람이 확실하지 않다고 한 것은 확인된 것처럼 쓰지 않고, 숫자는 말한 그대로만 씁니다.
+- topics: 최대 ${SUMMARY_MAX_TOPICS}개입니다. 인사·잡담은 주제로 만들지 않고, 서로에게 좋았던 점·아쉬운 점을 말한 대목은 주제로 넣습니다. line은 그 주제가 시작하는 줄 번호, title은 15자 안팎의 짧은 이름입니다.
+- points: 주제마다 1–${SUMMARY_MAX_POINTS}개입니다. 무엇을 이야기했고 이유나 결론이 무엇이었는지 60자 안팎의 한 문장으로 쓰고 "–했다"로 끝냅니다. line은 근거가 되는 줄 번호입니다. todos에 적을 일은 여기서 "하기로 했다"로 되풀이하지 않고, 왜 그 이야기가 나왔는지를 씁니다.
+  - byName: 의견·제안·평가처럼 누가 말했는지가 중요하면 true, 만든 것이나 지금 상태를 설명한 사실과 함께 낸 결론이면 false입니다. 제안은 "제안받았다"가 아니라 제안한 사람의 줄을 line으로 적고 true로 둡니다. true이면 화면이 line을 말한 사람의 이름을 문장 앞에 붙입니다.
+- todos: 본인이 하겠다고 말했거나 하기로 합의한 일만 최대 ${SUMMARY_MAX_TODOS}개 적습니다. 제안만 나오고 하겠다는 말이 없었으면 넣지 않습니다. text는 "–하기"로 끝내고, line은 그 일을 할 사람이 하겠다고 말한 줄 번호입니다.
+- title과 text에는 화자 라벨이나 줄 번호를 쓰지 않습니다.`;
 }
 
 // 초안마다 세 기준을 채우는 문장의 첫머리를 고르게 한다. 화면이 지금 초안과 맞춰 보며 표시한다.
@@ -197,11 +209,15 @@ const ROLES_SCHEMA = `"roles": [ { "speaker": "화자1", "role": "평가자" | "
 const CRITERIA_SCHEMA = `"criteria": [ { "from": "화자1", "to": "화자2", "specific": ["초안 문장 첫머리"], "constructive": [], "technical": [] } ]`;
 const ANALYSIS_SCHEMA = [
   `"flow": [ { "line": 1, "kind": "스몰톡" }, { "line": 4, "kind": "미션" } ]`,
-  `"questions": [ { "line": 8, "quote": "대본 원문", "answered": true } ]`,
+  `"questions": [ { "line": 8, "quote": "대본 원문", "answered": true, "ask": "" } ]`,
   `"confusions": [ { "line": 40, "quote": "대본 원문" } ]`,
   `"feedbacks": [ { "line": 50, "quote": "대본 원문", "grounded": true, "nextAction": false } ]`,
   `"explanations": [ { "line": 12, "quote": "대본 원문", "term": "개념 이름" } ]`
 ];
+const SUMMARY_SCHEMA = `"summary": {
+    "topics": [ { "line": 4, "title": "주제 이름", "points": [ { "line": 6, "text": "한 문장", "byName": false } ] } ],
+    "todos": [ { "line": 60, "text": "할 일" } ]
+  }`;
 const LINES_SCHEMA = `"lines": [ "1 화자1", "2 화자2" ]`;
 const TEAM_DRAFTS_SCHEMA = `"drafts": [
     { "from": "멘토", "to": "팀", "text": "멘토가 팀에게 남기는 피드백 (줄바꿈은 \\n)" },
@@ -313,25 +329,28 @@ export function fullAnalysisSections({ mission = null, unlabeled = false, memo =
 1. 멘토로 보이는 화자 라벨을 고릅니다.
 2. 두 피드백 초안(멘토 → 팀, 팀 → 멘토)을 씁니다.
 3. 초안마다 세 기준을 채우는 문장을 표시합니다.
-4. 돌아보기 관찰 규칙에 맞는 줄을 고릅니다.`
+4. 돌아보기 관찰 규칙에 맞는 줄을 고릅니다.
+5. 대화 전체를 주제별로 요약합니다.`
         : `[할 일]
 1. 화자마다 역할(평가자 / 피평가자)을 추정합니다.
 2. 두 피드백 초안을 씁니다.
 3. 초안마다 세 기준을 채우는 문장을 표시합니다.
-4. 돌아보기 관찰 규칙에 맞는 줄을 고릅니다.`
+4. 돌아보기 관찰 규칙에 맞는 줄을 고릅니다.
+5. 대화 전체를 주제별로 요약합니다.`
     ),
     sec("roleRules", "analysis", b.roleRules),
     ...draftSections({ edits, team }),
     sec("memo", "memo", MEMO_RULES, { sent: Boolean(memoSection(memo)) }),
     sec("criteria", "analysis", CRITERIA_RULES),
     sec("observation", "analysis", observationRules({ unlabeled, team })),
-    // 초안을 맨 앞에 둔다: 응답이 길이 한도에서 잘려도 초안은 살릴 수 있게.
-    sec("output", "output", jsonBlock([b.drafts, b.criteria, b.roles, ...ANALYSIS_SCHEMA, ...(unlabeled ? [b.lines] : [])]))
+    sec("summary", "analysis", summaryRules({ team })),
+    // 초안을 맨 앞에, 요약을 맨 뒤에 둔다: 응답이 길이 한도에서 잘려도 초안은 살릴 수 있게.
+    sec("output", "output", jsonBlock([b.drafts, b.criteria, b.roles, ...ANALYSIS_SCHEMA, ...(unlabeled ? [b.lines] : []), SUMMARY_SCHEMA]))
   ];
 }
 
 /**
- * 대본 전체로 초안 두 개 + 초안 점검 + 역할 추정 + 말하기 관찰을 한 번에 만든다.
+ * 대본 전체로 초안 두 개 + 초안 점검 + 역할 추정 + 말하기 관찰 + 대화 요약을 한 번에 만든다.
  * unlabeled: 화자 표시가 없는 대본(Chrome 받아적기)이면 true
  */
 export function buildFullAnalysisPrompt({ numberedTranscript = "", mission = null, unlabeled = false, memo = "", edits = {}, team = Boolean(mission?.team) } = {}) {
@@ -350,12 +369,13 @@ export function buildHabitAnalysisPrompt({ numberedTranscript = "", mission = nu
     mission ? MISSION_RULES : "",
     team
       ? `[할 일]
-멘토로 보이는 화자 라벨을 고르고, 돌아보기 관찰 규칙에 맞는 줄을 고릅니다.`
+멘토로 보이는 화자 라벨을 고르고, 돌아보기 관찰 규칙에 맞는 줄을 고른 뒤, 대화 전체를 주제별로 요약합니다.`
       : `[할 일]
-화자마다 역할을 추정하고, 돌아보기 관찰 규칙에 맞는 줄을 고릅니다.`,
+화자마다 역할을 추정하고, 돌아보기 관찰 규칙에 맞는 줄을 고른 뒤, 대화 전체를 주제별로 요약합니다.`,
     b.roleRules,
     observationRules({ unlabeled, team }),
-    jsonBlock([b.roles, ...ANALYSIS_SCHEMA, ...(unlabeled ? [b.lines] : [])])
+    summaryRules({ team }),
+    jsonBlock([b.roles, ...ANALYSIS_SCHEMA, ...(unlabeled ? [b.lines] : []), SUMMARY_SCHEMA])
   ]);
   const user = joinBlocks([missionSection(mission), transcriptSection(numberedTranscript)]);
   return { system, user };

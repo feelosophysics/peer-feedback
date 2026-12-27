@@ -1,6 +1,11 @@
 // 초안·분석 호출을 스트리밍으로 받으며, 붐벼서 응답이 늦는 모델을 오래 기다리지 않는다.
 // - 서버가 503을 1–3분 붙잡았다 돌려주는 일이 있어(2026-12-15 로그), "응답이 흘러오기 시작했는가"로 살아 있는지 본다.
 // - 앞쪽 together개 모델은 처음부터 함께 보내고, 그 뒤 모델은 HEDGE_MS 동안 아무것도 오지 않을 때 더한다(보험).
+//   nextWaveMs를 주면 그 시간이 지나도 끝난 답이 없을 때 다음 nextWave개를 함께 더한다. 앞 모델이 흘러오는 중이어도 보낸다.
+//   앞 모델이 모두 실패하면 그 시간을 기다리지 않는다.
+// - retryBusyModels에 든 모델은 붐빔(5xx)으로 실패해도 BUSY_RETRY_MS 뒤 한 번 더 보낸다. 다른 모델은 그동안 그대로 달린다.
+// - 응답이 없는 모델은 FIRST_CHUNK_MAX_MS가 지나면 '늦은 모델'로 본다. 끊지 않고 계속 기다리되, 다음 모델로 넘어갈 때는 없는 셈 친다.
+//   붐빌 때는 첫 응답이 2–4분 걸리기도 한다(2026-12-27 실측: 3.8이 116–231초). 이미 센 한도라 끊어서 얻는 것이 없다.
 // - 이기는 쪽: 한 모델씩 시차를 둘 때는 먼저 흘러오기 시작한 모델을 남기고 나머지를 취소한다(앞 모델 우선).
 //   firstToFinish면 흘러오기 시작해도 끊지 않고, 가장 먼저 답을 다 보낸 모델을 쓴다. 함께 보낸 요청은 이미 한도에
 //   세어졌으니 끝까지 돌리는 편이 빠르다(생각이 긴 모델이 먼저 흘러와도 늦게 끝날 수 있다).
@@ -13,9 +18,11 @@ import { classifyLimitError } from "./model-limits.js";
 import { usageOfGenerate } from "./timing.js";
 
 export const HEDGE_MS = 60000; // 함께 보낸 모델 모두 이만큼 아무 응답이 없으면 보험 모델도 보낸다. 짧은 대화도 첫 응답이 약 30초라, 긴 대화에서 매번 출발하지 않게 60초로 둔다(2026-12-19 사용자 결정)
-export const FIRST_CHUNK_MAX_MS = 90000; // 이만큼 아무 응답이 없으면 그 모델은 실패로 본다
+export const FIRST_CHUNK_MAX_MS = 90000; // 이만큼 아무 응답이 없으면 늦은 모델로 보고 다음으로 넘어간다(끊지는 않는다)
+export const SILENT_MAX_MS = 5 * 60 * 1000; // 이만큼 아무 응답이 없으면 끊고 실패로 본다
 export const STALL_MS = 60000; // 흘러오다 이만큼 멈추면 실패로 본다
 export const RETRY_ROUND_MS = 10000; // 모두 붐벼 실패했을 때 한 바퀴 더 돌기 전에 쉬는 시간
+export const BUSY_RETRY_MS = 10000; // retryBusyModels를 붐빔 뒤 다시 보내기 전에 쉬는 시간
 const BUSY_STATUSES = [429, 500, 502, 503, 504];
 
 /** SSE 본문을 읽어 data 줄의 JSON을 차례로 넘긴다. */
@@ -133,8 +140,13 @@ export async function raceGemini({
   accept = null,
   hedgeMs = HEDGE_MS,
   firstChunkMaxMs = FIRST_CHUNK_MAX_MS,
+  silentMaxMs = SILENT_MAX_MS,
   stallMs = STALL_MS,
   retryRoundMs = RETRY_ROUND_MS,
+  nextWave = 0,
+  nextWaveMs = 0,
+  retryBusyModels = [],
+  busyRetryMs = BUSY_RETRY_MS,
   tickMs = 1000,
   now = () => Date.now(),
   fetchImpl = fetch
@@ -152,16 +164,23 @@ export async function raceGemini({
     let previewer = null; // 초안 미리 보기를 보여 주는 모델(firstToFinish에서 처음 글을 보낸 모델)
     let settled = false;
     let hedgeTimer = null;
+    let waveTimer = null; // 다음 묶음(nextWave)의 출발을 기다리는 타이머
+    const comeback = new Map(); // 붐벼서 다시 보내기를 기다리는 모델 → 타이머
+    const cameBack = new Set(); // 이미 한 번 다시 보낸 모델
     const noThoughts = new Set(); // 생각 요약을 거부한 모델
     const noLevel = new Set(); // 생각 수준을 거부한 모델
     const busy = new Set(); // 붐빔으로 실패한 모델
     let retried = false;
+    let resting = false; // 한 바퀴 더 돌기 전에 쉬는 중
+    const running = () => [...lanes.values()].filter((l) => !l.late).length; // 늦은 모델을 뺀, 달리는 모델 수
     let spare = null; // 온전하지는 않지만 쓸 수는 있는 답 가운데 가장 나은 것: { score, answer }
 
     const finish = (fn, v) => {
       if (settled) return;
       settled = true;
       clearTimeout(hedgeTimer);
+      clearTimeout(waveTimer);
+      for (const t of comeback.values()) clearTimeout(t);
       clearInterval(watch);
       signal?.removeEventListener?.("abort", onAbort);
       for (const lane of lanes.values()) lane.ctrl.abort();
@@ -186,12 +205,15 @@ export async function raceGemini({
     };
 
     // 붐벼서 실패한 모델만 모아 잠시 쉬고 한 바퀴 더 돈다. 응답 없음·멈춤은 이미 오래 기다린 것이라 다시 보내지 않는다.
+    // 쉬는 동안 늦은 모델이 응답하기 시작하면 다시 보내기를 미룬다(onChunk).
     function retryRound() {
       retried = true;
+      resting = true;
       const again = usable.filter((m) => busy.has(m));
-      errors = errors.filter((e) => !again.some((m) => e.startsWith(`${m}: `)));
       onLog?.(`모델이 모두 붐벼 ${Math.round(retryRoundMs / 1000)}초 뒤 처음부터 한 번 더 시도합니다.`, "warn");
       hedgeTimer = setTimeout(() => {
+        resting = false;
+        errors = errors.filter((e) => !again.some((m) => e.startsWith(`${m}: `)));
         onTiming?.({ kind: "retryWait", model: again[0], ms: retryRoundMs });
         queue.push(...again);
         launchTogether();
@@ -204,20 +226,48 @@ export async function raceGemini({
       const starting = queue.slice(0, Math.max(1, Math.min(together, queue.length)));
       if (starting.length) onLog?.(`${starting.join(", ")}에 ${starting.length > 1 ? "함께 " : ""}보냅니다.`, "info");
       for (let i = 1; i < together && queue.length > 1; i += 1) startLane(queue.shift());
+      // 묶음 타이머를 먼저 걸어 두면 보험 대기(armHedge)는 그 묶음이 출발한 뒤부터 센다.
+      if (nextWave > 0 && nextWaveMs > 0 && queue.length > 1) waveTimer = setTimeout(() => launchWave(true), nextWaveMs);
       launchNext();
+    }
+
+    // 다음 묶음을 함께 띄운다. waited: 정해 둔 시간이 지나서인지(아니면 앞 모델이 모두 실패해서)
+    function launchWave(waited) {
+      clearTimeout(waveTimer);
+      waveTimer = null;
+      if (settled) return;
+      const wave = queue.splice(0, nextWave);
+      onLog?.(`${waited ? `${Math.round(nextWaveMs / 1000)}초 동안 끝난 답이 없어 ` : "앞 모델이 모두 실패하거나 늦어 "}${wave.join(", ")}에도 보냅니다.`, "info");
+      for (const model of wave) startLane(model);
+      if (!leader) armHedge();
+    }
+
+    // 붐빔으로 실패한 모델을 잠시 뒤 한 번 더 보낸다.
+    function scheduleComeback(model) {
+      cameBack.add(model);
+      onLog?.(`${model}는 붐벼서 ${Math.round(busyRetryMs / 1000)}초 뒤 한 번 더 보냅니다.`, "info");
+      comeback.set(model, setTimeout(() => {
+        comeback.delete(model);
+        if (settled) return;
+        busy.delete(model);
+        errors = errors.filter((e) => !e.startsWith(`${model}: `));
+        startLane(model);
+      }, busyRetryMs));
     }
 
     // 다음 모델을 띄운다. 띄울 모델이 없고 달리는 모델도 없으면 한 바퀴 더 돌거나 실패.
     function launchNext() {
+      if (resting) return;
       clearTimeout(hedgeTimer);
       hedgeTimer = null;
       if (settled || leader) return;
       const model = queue.shift();
       if (!model) {
-        if (lanes.size > 0) return;
+        if (running() > 0 || comeback.size > 0) return;
         // 쓸 수 있는 답이 이미 있으면 붐빈 모델을 다시 기다리지 않는다.
         if (!retried && busy.size > 0 && !spare) retryRound();
-        else failAll();
+        // 늦은 모델이 남았으면 그 답을 기다린다. 쓸 수 있는 답이 이미 있으면 기다리지 않고 그것을 쓴다.
+        else if (spare || lanes.size === 0) failAll();
         return;
       }
       startLane(model);
@@ -226,7 +276,7 @@ export async function raceGemini({
 
     // 달리는 모델이 모두 hedgeMs 동안 조용하면 다음(보험) 모델을 더한다.
     function armHedge() {
-      if (!queue.length || hedgeTimer) return;
+      if (!queue.length || hedgeTimer || waveTimer) return;
       hedgeTimer = setTimeout(() => {
         hedgeTimer = null;
         if (settled || leader) return;
@@ -237,7 +287,8 @@ export async function raceGemini({
 
     // 한 모델이 실패했을 때: 다른 모델이 아직 달리면 보험 모델은 정해 둔 때를 기다리고, 아무도 없으면 바로 다음으로.
     function moveOn() {
-      if (lanes.size === 0) launchNext();
+      if (running() === 0 && waveTimer) launchWave(false);
+      else if (running() === 0) launchNext();
       else if (!leader) armHedge();
     }
 
@@ -260,7 +311,7 @@ export async function raceGemini({
 
     function startLane(model) {
       const ctrl = new AbortController();
-      const lane = { ctrl, startedAt: now(), alive: false, lastAt: now(), dropped: false };
+      const lane = { ctrl, startedAt: now(), alive: false, lastAt: now(), dropped: false, late: false };
       lanes.set(model, lane);
       const thinkingLevel = noLevel.has(model) ? "" : thinkingLevels?.[model] || "";
       const body = buildGeminiRequest({ prompt, json, thinkingLevel });
@@ -272,11 +323,13 @@ export async function raceGemini({
         lane.lastAt = now();
         if (!lane.alive) {
           lane.alive = true;
+          lane.late = false;
           onLog?.(`${model} 응답이 흘러오기 시작했어요 (${Math.round((now() - lane.startedAt) / 1000)}초${kind === "thought" ? " · 생각 중" : ""})`, "info");
           if (!leader) {
             leader = model;
             clearTimeout(hedgeTimer);
             hedgeTimer = null;
+            if (resting) resting = retried = false; // 이 모델이 끝내 실패하면 그때 다시 돈다
             if (!firstToFinish) for (const other of [...lanes.keys()]) {
               if (other === model) continue;
               onLog?.(`${model}가 먼저 응답해 ${other} 요청을 취소합니다.`, "info");
@@ -334,21 +387,26 @@ export async function raceGemini({
           if (!limit && BUSY_STATUSES.includes(err.status)) busy.add(model);
           errors.push(`${model}: ${err.status ? `HTTP ${err.status} · ${String(err.serverMessage || "").slice(0, 120)}` : err.message}`);
           onLog?.(`${model} 실패(${err.status ? `HTTP ${err.status}` : err.message})${limit === "daily" ? " · 오늘 한도 다 씀" : ""}`, "warn");
+          if (!limit && err.status >= 500 && retryBusyModels.includes(model) && !cameBack.has(model)) scheduleComeback(model);
           handOver(model);
           moveOn();
         }
       );
     }
 
-    // 살아 있는지 감시: 처음 응답이 너무 늦거나, 흘러오다 멈추면 실패로 보고 다음으로.
+    // 살아 있는지 감시: 처음 응답이 늦으면 기다리면서 다음으로, 끝내 없거나 흘러오다 멈추면 실패로 보고 다음으로.
     const watch = setInterval(() => {
       if (settled) return;
       const t = now();
       for (const [model, lane] of [...lanes.entries()]) {
         const silentFor = t - lane.lastAt;
-        if (!lane.alive && silentFor >= firstChunkMaxMs) {
-          errors.push(`${model}: ${Math.round(firstChunkMaxMs / 1000)}초 동안 응답 없음`);
-          onLog?.(`${model}: ${Math.round(firstChunkMaxMs / 1000)}초 동안 응답이 없어 끊습니다.`, "warn");
+        if (!lane.alive && !lane.late && silentFor >= firstChunkMaxMs && silentFor < silentMaxMs) {
+          lane.late = true;
+          onLog?.(`${model}가 붐벼서 ${Math.round(firstChunkMaxMs / 1000)}초째 응답이 없어요. 끊지 않고 계속 기다려요.`, "info");
+          moveOn();
+        } else if (!lane.alive && silentFor >= silentMaxMs) {
+          errors.push(`${model}: ${Math.round(silentMaxMs / 1000)}초 동안 응답 없음`);
+          onLog?.(`${model}: ${Math.round(silentMaxMs / 1000)}초 동안 응답이 없어 끊습니다.`, "warn");
           dropLane(model, "응답 없음");
           moveOn();
         } else if (lane.alive && silentFor >= stallMs) {

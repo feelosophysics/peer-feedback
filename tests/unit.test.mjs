@@ -113,11 +113,11 @@ test("every prompt builder splits role/rules (system) from conversation material
   assert.match(refine.user, /화자1: 평가자/);
 
   // 한 번의 호출에 초안 점검·역할·돌아보기 관찰이 함께 들어 있고, 모든 줄에 기호를 붙이게 하지 않는다
-  for (const key of ['"criteria"', '"roles"', '"flow"', '"questions"', '"confusions"', '"feedbacks"', '"explanations"']) {
+  for (const key of ['"criteria"', '"roles"', '"flow"', '"questions"', '"confusions"', '"feedbacks"', '"explanations"', '"summary"']) {
     assert.ok(full.system.includes(key), key);
   }
   // 화면에 쓰지 않는 관찰은 더 받지 않는다
-  for (const key of ['"points"', '"paraphrases"', '"vagueRefs"', '"pointFirst"', '"terms"', '"topicStarts"', "[긴 발언]"]) {
+  for (const key of ['\n  "points"', '"paraphrases"', '"vagueRefs"', '"pointFirst"', '"terms"', '"topicStarts"', "[긴 발언]"]) {
     assert.ok(!full.system.includes(key), key);
   }
   assert.ok(!full.system.includes('"lines"'));
@@ -596,4 +596,17 @@ test("a pause ends the recording once it has lasted 2 hours", () => {
   assert.equal(pauseOverLimit(null, 5_000_000), false);
   assert.equal(pauseOverLimit(1000, 1000 + MAX_PAUSE_MS - 1), false);
   assert.equal(pauseOverLimit(1000, 1000 + MAX_PAUSE_MS), true);
+});
+
+test("the summary comes last in the answer, also when the analysis is asked again, and never in a rewrite", async () => {
+  const { buildFullAnalysisPrompt, buildHabitAnalysisPrompt, buildRefinePrompt } = await import("../src/prompts.js");
+  for (const build of [buildFullAnalysisPrompt, buildHabitAnalysisPrompt]) {
+    for (const unlabeled of [false, true]) {
+      const { system } = build({ numberedTranscript: "[1] 화자1: 안녕", unlabeled });
+      const at = system.lastIndexOf('"summary"');
+      for (const key of ['"roles"', '"explanations"', ...(unlabeled ? ['"lines"'] : [])]) assert.ok(at > system.lastIndexOf(key), key);
+      assert.match(system, /대화 요약 규칙/);
+    }
+  }
+  assert.doesNotMatch(buildRefinePrompt({ numberedTranscript: "[1] 화자1: 안녕" }).system, /"summary"/);
 });

@@ -199,3 +199,43 @@ test("sentenceForPrefix finds the draft sentence a criterion points at, and lose
   assert.equal(sentenceForPrefix(draft.replace("다음엔", "앞으로는"), "다음엔 테스트부터"), null);
   assert.equal(normalizeCriteria(undefined, []), null);
 });
+
+const SUMMARY = {
+  topics: [
+    { line: 5, title: "테스트 속도", points: [{ line: 6, text: "- 캐시를 붙여 줄였다.", byName: true }, { line: 7, text: "둘째", byName: false }, { line: 8, text: "셋째는 버림" }] },
+    { line: 1, title: "README", points: [{ line: 999, text: "줄이 틀려도 글은 남긴다", byName: true }] },
+    { line: 0, title: "줄 없음", points: [{ text: "버림" }] },
+    { line: 3, title: "", points: [{ line: 3, text: "제목 없음" }] },
+    { line: 4, title: "내용 없음", points: [] }
+  ],
+  todos: [{ line: 6, text: "테스트 붙이기" }, { line: 500, text: "줄이 틀린 일" }, { line: 2, text: " " }]
+};
+
+test("the summary is ordered, trimmed, and takes names from the transcript line", () => {
+  const entries = timedEntries();
+  const s = buildAnalysis(entries, { ...RAW, summary: SUMMARY }, SECTIONS, MISSION).summary;
+  assert.deepEqual(s.topics.map((t) => [t.title, t.line]), [["README", 1], ["테스트 속도", 5]]);
+  assert.deepEqual(s.topics[1].points, [
+    { line: 6, text: "캐시를 붙여 줄였다", speaker: entries[5].speaker },
+    { line: 7, text: "둘째", speaker: "" }
+  ]);
+  assert.deepEqual(s.topics[0].points, [{ line: null, text: "줄이 틀려도 글은 남긴다", speaker: "" }]);
+  assert.deepEqual(s.todos, [{ line: 6, text: "테스트 붙이기", speaker: entries[5].speaker }, { line: null, text: "줄이 틀린 일", speaker: "" }]);
+  // 화자를 바꾸면 이름도 따라간다
+  const renamed = entries.map((e) => ({ ...e, speaker: e.speaker === "화자1" ? "멘토" : "팀" }));
+  assert.equal(buildAnalysis(renamed, { summary: SUMMARY }, SECTIONS).summary.todos[0].speaker, renamed[5].speaker);
+});
+
+test("results without a summary, and long ones, stay safe", () => {
+  assert.equal(buildAnalysis(timedEntries(), RAW, SECTIONS, MISSION).summary, null);
+  for (const bad of [{}, [], "글", { topics: "x", todos: null }]) assert.equal(buildAnalysis(timedEntries(), { summary: bad }, SECTIONS).summary, null);
+  const many = { topics: Array.from({ length: 12 }, (_, i) => ({ line: 1, title: `주제 ${i}`, points: [{ line: 1, text: "글" }] })), todos: Array.from({ length: 12 }, () => ({ line: 1, text: "일" })) };
+  const s = buildAnalysis(timedEntries(), { summary: many }, SECTIONS).summary;
+  assert.equal(s.topics.length, 8);
+  assert.equal(s.todos.length, 8);
+});
+
+test("an unanswered question keeps its one-line description, an answered one does not", () => {
+  const raw = { questions: [{ line: 7, quote: "그 두 번째 거요", answered: false, ask: "어느 방식을 말하는지" }, { line: 1, quote: "README는 어디까지 보셨어요", answered: true, ask: "남으면 안 됨" }] };
+  assert.deepEqual(buildAnalysis(timedEntries(), raw, SECTIONS).questions.map((q) => q.ask), ["", "어느 방식을 말하는지"]);
+});

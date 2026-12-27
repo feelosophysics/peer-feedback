@@ -9,10 +9,10 @@ export function collectElements() {
   return el;
 }
 
-/** 지금 화면(home | recording | process | result)만 보이게 한다. */
+/** 지금 화면(home | recording | process | result)만 보이게 한다. data-screen에 여럿을 적으면 그 화면들에서 모두 보인다. */
 export function showScreen(screen) {
   for (const node of document.querySelectorAll("[data-screen]")) {
-    node.classList.toggle("hidden", node.dataset.screen !== screen);
+    node.classList.toggle("hidden", !node.dataset.screen.split(" ").includes(screen));
   }
   window.scrollTo({ top: 0, behavior: "smooth" });
 }

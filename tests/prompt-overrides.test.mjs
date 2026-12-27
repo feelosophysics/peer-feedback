@@ -54,10 +54,10 @@ test("the default rules keep the fact rule and drop the lists of banned phrases"
 });
 
 test("with no edits every builder sends the default text unchanged", () => {
-  // 2026-12-18에 [상황]을 '소프트웨어/AI 학습 과정'으로 고친 뒤의 출력에서 뜬 해시다. 지시문을 일부러 바꿨다면 이 값을 새로 떠서 고친다.
+  // 2026-12-27에 대화 요약을 더한 뒤의 출력에서 뜬 해시다(다시 쓰기·웹 LLM용은 12-18 그대로). 지시문을 일부러 바꿨다면 이 값을 새로 떠서 고친다.
   const before = {
-    fullDefault: "cb2ba811a2c2decc",
-    fullAll: "041a7d14aa94631e",
+    fullDefault: "25bf48d7fc20bedc",
+    fullAll: "d7d5c03e85ad219a",
     refineRequest: "c985c2bf13af25de",
     refinePlain: "008c4e71af01cfd0",
     web: "7c72b8d1649cfaf4",

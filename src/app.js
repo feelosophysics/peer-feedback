@@ -44,10 +44,13 @@ import { CARRY_MAX_CHARS } from "./qr-carry.js";
 import { createPromptEditor } from "./prompt-view.js";
 import { createTabAlert } from "./tab-alert.js";
 import { partialDraftTexts } from "./gemini-race.js";
+import { DRAFT_WAIT_USUAL, draftWaitNote } from "./wait-note.js";
 import { createLiveTranscriber } from "./live-transcribe.js";
 import { deleteOpenInteractions, missionVocabulary } from "./provider-transcribe.js";
 import { setupChangelog } from "./changelog-view.js";
-import { createCountGate, createUsageCounter } from "./usage-count.js";
+import { createCountGate, createUsageCounter, isCountedHost } from "./usage-count.js";
+import { createGuestbook } from "./guestbook.js";
+import { setupGuestbook } from "./guestbook-view.js";
 import { renderUsage } from "./usage-view.js";
 import { ENV_WARNINGS, detectEnvIssue } from "./env-check.js";
 import { MENTOR, TEAM, isTeamMission, mentorGapNotice, pickMentor, sectionsWithoutMentor, teamRoles, toDisplayEntries, toTeamEntries } from "./team.js";
@@ -139,6 +142,18 @@ async function countUsage(recId, durationSec) {
   await refreshUsage();
 }
 
+// ── 방명록 ──
+let guestbook = null;
+
+/** 방명록을 준비한다. 내 PC에서는 가짜 저장소를 써서 시험 글이 실제 방명록에 올라가지 않게 한다. */
+async function initGuestbook() {
+  const local = !isCountedHost(location.hostname);
+  const options = local ? { fetchFn: (await import("./guestbook-local.js")).createLocalFetch() } : {};
+  el.gbLocal.classList.toggle("hidden", !local);
+  guestbook = setupGuestbook(el, createGuestbook(options), { onLog: log });
+  await guestbook.refresh();
+}
+
 // ── 미션 ──
 /** 처음 화면에서 고른 미션(범용 용어·범위). 고르지 않았으면 null. */
 function selectedMission() {
@@ -163,7 +178,11 @@ function setMissionLocked(locked) {
 // ── 화면 ──
 function goTo(screen) {
   state.screen = screen;
+  el.resultReady.classList.add("hidden");
   showScreen(screen);
+  // 녹음·정리·결과로 이어지는 동안에는 펼쳐 읽던 글을 그대로 둔다. 첫 화면은 다음 사람이 볼 수 있어 처음 모습으로 돌린다.
+  if (screen === "home") guestbook?.fold();
+  guestbook?.refresh();
 }
 
 // ── 녹음 시작과 키 있음·없음 고르기 ──
@@ -637,6 +656,24 @@ async function runBusy(label, task) {
   }
 }
 
+/** 초안을 기다리는 안내를 띄우고 1초마다 지난 시간을 고친다. 돌려주는 함수를 부르면 감춘다. */
+function startDraftWait() {
+  const t0 = performance.now();
+  const render = () => {
+    const { text, passed } = draftWaitNote((performance.now() - t0) / 1000);
+    // 같은 글을 다시 넣지 않는다: 화면 읽기 프로그램이 1초마다 읽지 않게.
+    if (el.draftWaitText.textContent !== text) el.draftWaitText.textContent = text;
+    el.draftWaitPassed.textContent = passed;
+  };
+  render();
+  el.draftWait.classList.remove("hidden");
+  const timer = setInterval(render, 1000);
+  return () => {
+    clearInterval(timer);
+    el.draftWait.classList.add("hidden");
+  };
+}
+
 function setBusyText(text) {
   if (state.busy) el.busyText.textContent = text;
 }
@@ -840,7 +877,7 @@ async function runProcessJob({ allowMissing = false } = {}) {
   job.segments = reconcileSegmentResults(job.segments, segments);
   renderProcessSummary(segments.length, job.segments.filter((r) => r.state === "done").length);
   renderSegmentList(el.segmentList, job.segments);
-  setAnalysisStep("받아적기가 끝나면 시작해요");
+  setAnalysisStep(`받아적기가 끝나면 시작해요 · ${DRAFT_WAIT_USUAL} 걸려요`);
 
   const todo = job.segments.filter((r) => r.state !== "done").length;
   // 받아적을 조각이 남았으면 지난번에 이은 대본은 낡았다: 조각에서 다시 이어 보여 준다.
@@ -950,11 +987,12 @@ async function analyzeAndShow() {
   // '초안에 참고'를 켠 메모만 대본과 함께 보낸다.
   const memoText = memo.forDraft();
   if (memoText) log(`메모 ${memoText.length}자를 초안에 참고해요.`, "info");
+  const stopDraftWait = startDraftWait();
   const edits = promptEdits.get();
   const edited = Object.keys(edits).length > 0;
   if (edited) log(`고친 지시 ${Object.keys(edits).length}곳으로 초안을 써요.`, "info");
   try {
-    await runBusy("초안과 대화 분석을 쓰는 중… 보통 20–90초 걸려요. 받아적은 대본은 아래에서 먼저 볼 수 있어요", async (signal) => {
+    await runBusy("초안과 대화 분석을 쓰는 중…", async (signal) => {
       const hooks = llmHooks(signal, { phase: "analysis" });
       const res = await analyzeConversation({
         entries,
@@ -977,8 +1015,15 @@ async function analyzeAndShow() {
       }
       persistJob();
       showDraftPreview();
-      showResult({ fresh: true });
-      if (res.drafts.some((d) => !d.text)) showError(el, "초안 하나를 받지 못했어요. 아래 ‘초안 다시 쓰기’를 누르면 다시 시도해요.");
+      const reveal = () => {
+        showResult({ fresh: true });
+        if (res.drafts.some((d) => !d.text)) showError(el, "초안 하나를 받지 못했어요. 아래 ‘초안 다시 쓰기’를 누르면 다시 시도해요.");
+      };
+      if (state.screen === "process" && guestbook?.isBusy()) {
+        // 방명록에 쓰던 글이 눈앞에서 사라지지 않게, 옮겨 갈 때를 직접 고르게 한다.
+        el.btnShowResult.onclick = reveal;
+        el.resultReady.classList.remove("hidden");
+      } else reveal();
       tabAlert.notify("done");
     });
     // 결과 없이 끝났는데(멈춤·다른 작업이 도는 중) 이 대화가 그대로면 '쓰는 중…'에 멈춰 두지 않고 다시 쓰기를 띄운다.
@@ -1000,6 +1045,8 @@ async function analyzeAndShow() {
     showProcessActions({ retryAnalysis: true, webLlm: true });
     tabAlert.notify("attention");
     renderTiming({ showOnProcess: true });
+  } finally {
+    stopDraftWait();
   }
 }
 
@@ -1148,7 +1195,19 @@ function renderTeamRoleLabels() {
 
 function renderReflection() {
   const { analysis, roles } = state.view;
-  renderReflectionView(el.reflectionBody, { analysis, roles, partial: state.job.result.partial, notice: state.view.mentorNotice });
+  renderReflectionView(el.reflectionBody, { analysis, roles, partial: state.job.result.partial, notice: state.view.mentorNotice, onJump: showTranscriptLine });
+}
+
+/** 대본 탭으로 옮겨 그 줄을 가운데에 보여 준다. */
+function showTranscriptLine(line) {
+  selectTab("transcript");
+  const target = [...el.transcriptBox.querySelectorAll(".transcript-line")].find((li) => li.value === line);
+  if (!target) return;
+  for (const li of el.transcriptBox.querySelectorAll(".is-target")) li.classList.remove("is-target");
+  target.classList.add("is-target");
+  target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: "center" });
 }
 
 /** 초안 아래 '플랫폼 기준에 닿은 문장'. 지금 칸의 글과 맞춰 보므로 고칠 때마다 다시 그린다. */
@@ -1229,7 +1288,7 @@ async function regenerateDrafts() {
   }
   showError(el, "");
   el.btnRegenerateDrafts.disabled = true;
-  el.btnRegenerateDrafts.textContent = "다시 쓰는 중…";
+  el.btnRegenerateDrafts.textContent = `다시 쓰는 중… (${DRAFT_WAIT_USUAL})`;
   // 다시 쓰는 동안 칸을 잠근다: 그사이 손으로 고친 글이 응답에 덮이지 않게.
   el.draftTextareaA.readOnly = true;
   el.draftTextareaB.readOnly = true;
@@ -1743,7 +1802,11 @@ function bindEvents() {
 
   // 녹음 중: 끝내기는 확인을 받는다(끝내면 이어 녹음할 수 없고 바로 정리가 시작된다).
   el.btnPauseRec.addEventListener("click", togglePause);
-  el.btnStopRec.addEventListener("click", () => el.stopDialog.showModal());
+  el.btnStopRec.addEventListener("click", () => {
+    // 키가 없으면 초안을 쓰지 않으므로 예상 시간도 말하지 않는다.
+    el.stopWaitHint.classList.toggle("hidden", !hasKey());
+    el.stopDialog.showModal();
+  });
   el.btnStopCancel.addEventListener("click", () => el.stopDialog.close());
   el.btnStopConfirm.addEventListener("click", () => {
     el.stopDialog.close();
@@ -1868,6 +1931,7 @@ async function init() {
   syncConnectionUi();
   goTo("home");
   refreshUsage();
+  initGuestbook().catch((err) => log(`방명록을 준비하지 못했어요: ${err.message}`, "warn"));
 
   try {
     state.db = await openDb();

@@ -1,7 +1,14 @@
 // 초안·분석 겹쳐 보내기: 늦는 모델을 기다리지 않고, 먼저 흘러오기 시작한 모델을 쓴다.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { GEMINI_ANALYSIS_MODELS, GEMINI_ANALYSIS_THINKING_LEVELS, GEMINI_ANALYSIS_TOGETHER } from "../src/constants.js";
+import {
+  GEMINI_ANALYSIS_MODELS,
+  GEMINI_ANALYSIS_RETRY_BUSY,
+  GEMINI_ANALYSIS_THINKING_LEVELS,
+  GEMINI_ANALYSIS_TOGETHER,
+  GEMINI_ANALYSIS_WAVE,
+  GEMINI_ANALYSIS_WAVE_MS
+} from "../src/constants.js";
 import { partialDraftTexts, raceGemini, readSseJson } from "../src/gemini-race.js";
 import { analyzeConversation } from "../src/pipeline.js";
 import { normalizeDrafts } from "../src/utils.js";
@@ -100,7 +107,7 @@ test("a quick failure moves on at once, and all failing reports every model", as
   );
 });
 
-test("a silent model is cut after the first-chunk limit; a leader that stalls hands over", async () => {
+test("after the first-chunk limit the next model is sent without waiting; a leader that stalls hands over", async () => {
   const res = await raceGemini({
     ...opts,
     models: ["m1", "m2"],
@@ -296,8 +303,8 @@ test("firstToFinish moves the preview to another model when the previewing one f
     onPartial: (t) => partials.push(t),
     fetchImpl: fakeFetch(
       {
-        m1: { chunks: [[2, part('{"drafts":[{"text":"하나')], [500, part('"}]}')]] }, // 쓰다가 멈춤
-        m2: { chunks: [[100, part('{"drafts":[{"text":"둘"}]}')]] }
+        m1: { chunks: [[2, part('{"drafts":[{"text":"하나')], [3000, part('"}]}')]] }, // 쓰다가 멈춤
+        m2: { chunks: [[600, part('{"drafts":[{"text":"둘"}]}')]] } // 첫 실행은 준비에 0.1초쯤 걸려 여유를 둔다
       },
       []
     ),
@@ -348,15 +355,133 @@ test("when every model sent together fails, the insurance model starts at once",
   assert.ok(Date.now() - t0 < 1000);
 });
 
-test("analysis sends hydrogen, helium, 3.8 and 3.6 together and keeps a later insurance model", () => {
-  assert.equal(GEMINI_ANALYSIS_TOGETHER, 4);
+test("analysis sends hydrogen and helium first and keeps the other models for later", () => {
+  assert.equal(GEMINI_ANALYSIS_TOGETHER, 2);
   assert.deepEqual(GEMINI_ANALYSIS_MODELS.slice(0, 4), ["gemini-4-hydrogen", "gemini-helium", "gemini-3.8-flash", "gemini-3.6-flash"]);
   assert.equal(GEMINI_ANALYSIS_MODELS.at(-1), "gemini-3-flash-preview");
-  assert.ok(GEMINI_ANALYSIS_MODELS.length > GEMINI_ANALYSIS_TOGETHER);
+  // 먼저 둘, 45초 뒤 둘, 마지막 하나는 보험
+  assert.equal(GEMINI_ANALYSIS_MODELS.length, GEMINI_ANALYSIS_TOGETHER + GEMINI_ANALYSIS_WAVE + 1);
+  assert.equal(GEMINI_ANALYSIS_WAVE_MS, 45000);
+  assert.deepEqual(GEMINI_ANALYSIS_RETRY_BUSY, ["gemini-helium"]);
 });
 
 test("analysis asks every model for low thinking", () => {
   for (const m of GEMINI_ANALYSIS_MODELS) assert.equal(GEMINI_ANALYSIS_THINKING_LEVELS[m], "low");
+});
+
+// ── 다음 묶음과 붐빔 재시도 ──
+const waveOpts = { ...opts, together: 2, firstToFinish: true, nextWave: 2, nextWaveMs: 60, hedgeMs: 60, busyRetryMs: 20 };
+const FIVE = ["m1", "m2", "m3", "m4", "m5"];
+/** 보낸 순서와 시각을 적으며 돌린다. plan의 값이 배열이면 부를 때마다 차례로 쓴다. */
+async function waveRace(plan, extra = {}) {
+  const sent = [];
+  const logs = [];
+  const t0 = Date.now();
+  const fetchImpl = (url, init) => {
+    const model = decodeURIComponent(url.match(/models\/([^:]+):/)[1]);
+    const nth = sent.filter((s) => s.model === model).length;
+    sent.push({ model, at: Date.now() - t0 });
+    const p = Array.isArray(plan[model]) ? plan[model][Math.min(nth, plan[model].length - 1)] : plan[model];
+    return fakeFetch({ [model]: p }, [])(url, init);
+  };
+  const res = await raceGemini({ ...waveOpts, models: FIVE, onLog: (m) => logs.push(m), fetchImpl, ...extra }).catch((error) => ({ error }));
+  return { res, sent, logs, order: sent.map((s) => s.model) };
+}
+const answer = (ms) => ({ chunks: [[ms, part("{}")]] });
+const busy503 = { delay: 1, status: 503 };
+
+test("the next wave is not sent when a first model finishes in time", async () => {
+  const { res, order } = await waveRace({ m1: answer(200), m2: answer(10) });
+  assert.equal(res.modelId, "m2");
+  await wait(90); // 끝난 뒤 묶음 타이머가 남아 뒤늦게 보내지 않는지
+  assert.deepEqual(order, ["m1", "m2"]);
+});
+
+test("the next wave starts together after the wait even while a first model is still streaming", async () => {
+  const slow = { chunks: [[5, part("생각", true)], [300, part("{}")]] };
+  const { res, sent, order, logs } = await waveRace({ m1: slow, m2: slow, m3: answer(20), m4: answer(200) });
+  assert.equal(res.modelId, "m3");
+  assert.deepEqual(order, ["m1", "m2", "m3", "m4"]); // 보험(m5)은 보내지 않는다
+  assert.ok(sent[2].at >= 55, `묶음이 ${sent[2].at}ms에 출발`);
+  assert.ok(logs.some((l) => /끝난 답이 없어 m3, m4에도 보냅니다/.test(l)));
+});
+
+test("the next wave starts at once when the first models all fail", async () => {
+  const { res, sent, order } = await waveRace({ m1: busy503, m2: busy503, m3: answer(5), m4: answer(50) }, { nextWaveMs: 5000 });
+  assert.equal(res.modelId, "m3");
+  assert.deepEqual(order, ["m1", "m2", "m3", "m4"]);
+  assert.ok(sent[2].at < 1000);
+});
+
+test("the insurance model joins only after the next wave also stays silent", async () => {
+  const { res, sent, order } = await waveRace({ m1: answer(350), m2: answer(350), m3: answer(350), m4: answer(350), m5: answer(5) });
+  assert.equal(res.modelId, "m5");
+  assert.deepEqual(order, FIVE);
+  assert.ok(sent[4].at >= 110, `보험이 ${sent[4].at}ms에 출발`);
+});
+
+test("a listed model that is busy is sent once more while the others keep running", async () => {
+  const { res, order } = await waveRace({ m1: answer(300), m2: [busy503, answer(5)] }, { nextWaveMs: 5000, retryBusyModels: ["m2"] });
+  assert.equal(res.modelId, "m2");
+  assert.deepEqual(order, ["m1", "m2", "m2"]);
+});
+
+test("the busy retry happens once, and only for listed models with a 5xx", async () => {
+  const twice = await waveRace({ m1: answer(150), m2: busy503 }, { nextWaveMs: 5000, retryBusyModels: ["m2"] });
+  assert.deepEqual(twice.order, ["m1", "m2", "m2"]);
+  const limited = await waveRace({ m1: answer(80), m2: { delay: 1, status: 429 } }, { nextWaveMs: 5000, retryBusyModels: ["m2"] });
+  assert.deepEqual(limited.order, ["m1", "m2"]);
+  const unlisted = await waveRace({ m1: busy503, m2: answer(80) }, { nextWaveMs: 5000, retryBusyModels: ["m2"] });
+  assert.deepEqual(unlisted.order, ["m1", "m2"]);
+});
+
+test("a pending busy retry is waited for when every other model has failed", async () => {
+  const { res } = await waveRace({ m1: busy503, m2: [busy503, answer(5)], m3: { delay: 1, status: 400 }, m4: { delay: 1, status: 400 }, m5: { delay: 1, status: 400 } }, { retryBusyModels: ["m2"], busyRetryMs: 60 });
+  assert.equal(res.modelId, "m2");
+});
+
+test("when everything stays busy the race still ends after one more round", async () => {
+  const { res, order } = await waveRace(Object.fromEntries(FIVE.map((m) => [m, busy503])), { retryBusyModels: ["m2"] });
+  assert.ok(res.error?.allModelsFailed);
+  assert.deepEqual(FIVE.map((m) => order.filter((o) => o === m).length), [2, 3, 2, 2, 2]);
+});
+
+// ── 늦은 모델 기다리기 ──
+const lateOpts = { nextWaveMs: 30, hedgeMs: 30, firstChunkMaxMs: 60, silentMaxMs: 600 };
+
+test("a late model is kept and wins when every other model has failed", async () => {
+  const { res, order, logs } = await waveRace({ m1: busy503, m2: { delay: 1, status: 400 }, m3: answer(250), m4: busy503, m5: busy503 }, lateOpts);
+  assert.equal(res.modelId, "m3");
+  assert.equal(order.filter((m) => m === "m3").length, 1); // 끊고 다시 보낸 것이 아니라 처음 보낸 호출의 답
+  assert.ok(logs.some((l) => /^m3가 붐벼서 .*계속 기다려요/.test(l)));
+});
+
+test("while a late model is waited for, the busy ones still get one more round", async () => {
+  const { res, order } = await waveRace({ m1: answer(500), m2: [busy503, answer(5)], m3: busy503, m4: busy503, m5: busy503 }, lateOpts);
+  assert.equal(res.modelId, "m2");
+  assert.equal(order.filter((m) => m === "m1").length, 1);
+});
+
+test("when a late model answers during the pause but then fails, the extra round still happens", async () => {
+  const wakes = { chunks: [[95, part("생각", true)], [5000, part("{}")]] };
+  const { res, order } = await waveRace({ m1: wakes, m2: [busy503, answer(5)] }, { ...lateOpts, models: ["m1", "m2"], retryRoundMs: 80, stallMs: 100 });
+  assert.equal(res.modelId, "m2");
+  assert.deepEqual(order, ["m1", "m2", "m2"]);
+});
+
+test("a model that never answers is cut at the silent limit, and the race ends", async () => {
+  const { res, logs } = await waveRace({ m1: answer(5000), m2: { delay: 1, status: 400 } }, { ...lateOpts, models: ["m1", "m2"], silentMaxMs: 150 });
+  assert.ok(res.error?.allModelsFailed);
+  assert.match(res.error.message, /m1: 0초 동안 응답 없음/);
+  assert.ok(logs.some((l) => /응답이 없어 끊습니다/.test(l)));
+});
+
+test("a usable partial answer is taken instead of waiting for a late model", async () => {
+  const t0 = Date.now();
+  const accept = ({ text }) => ({ ok: text === "good", score: text === "half" ? 1 : 0 });
+  const { res } = await waveRace({ m1: { chunks: [[500, part("good")]] }, m2: { chunks: [[5, part("half")]] } }, { ...lateOpts, models: ["m1", "m2"], accept });
+  assert.equal(res.modelId, "m2");
+  assert.ok(Date.now() - t0 < 400);
 });
 
 test("SSE reader joins events split across reads", async () => {

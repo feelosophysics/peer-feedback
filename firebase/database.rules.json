@@ -9,6 +9,44 @@
           ".write": "$day === 'd' + ((now + 32400000 - (now + 32400000) % 86400000) / 86400000) && newData.isNumber() && newData.val() <= 100 && ((!data.exists() && newData.val() === 1) || (data.exists() && newData.val() === data.val() + 1))"
         }
       }
+    },
+    "guestbook": {
+      "closed": {
+        ".read": true
+      },
+      "gate": {
+        ".read": true,
+        ".write": "newData.parent().child('closed').val() !== true && newData.child('t').isNumber() && newData.child('last').isString() && newData.child('last').val().matches(/^[A-Za-z0-9_-]{20}$/) && newData.child('t').val() >= now + 780000 && newData.child('t').val() <= now + 21600000 && (newData.child('t').val() <= now + 1380000 || (data.exists() && newData.child('t').val() <= data.child('t').val() + 1080000)) && (!data.exists() || newData.child('t').val() >= data.child('t').val() + 1080000) && !data.parent().child('posts').child(newData.child('last').val()).exists() && newData.parent().child('posts').child(newData.child('last').val()).exists()",
+        "t": {
+          ".validate": "newData.isNumber()"
+        },
+        "last": {
+          ".validate": "newData.isString()"
+        },
+        "$other": {
+          ".validate": false
+        }
+      },
+      "posts": {
+        ".read": "query.orderByChild === 'at' && query.limitToLast <= 21",
+        ".indexOn": "at",
+        "$id": {
+          ".write": "!data.exists() && newData.exists() && newData.parent().parent().child('gate').child('last').val() === $id && data.parent().parent().child('gate').child('last').val() !== $id",
+          ".validate": "newData.hasChildren(['name', 'text', 'at'])",
+          "name": {
+            ".validate": "newData.isString() && newData.val().length <= 12 && newData.val().matches(/\\S/)"
+          },
+          "text": {
+            ".validate": "newData.isString() && newData.val().length <= 200 && newData.val().matches(/\\S/)"
+          },
+          "at": {
+            ".validate": "newData.val() === now"
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
     }
   }
 }

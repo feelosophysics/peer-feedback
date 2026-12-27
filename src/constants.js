@@ -22,6 +22,12 @@ export const USAGE_MIN_RECORDING_SEC = 60; // 잘못 눌렀거나 시험 삼아 
 // 하루에 셀 수 있는 최대 횟수. 막는 것은 저장하는 쪽 규칙(firebase/database.rules.json)이라 바꿀 때 두 곳을 함께 고친다.
 export const USAGE_DAILY_CAP = 100;
 
+// 방명록. 막는 것은 저장하는 쪽 규칙(firebase/database.rules.json)이라 바꿀 때 두 곳을 함께 고친다.
+export const GUESTBOOK_SLOTS = 20; // 한꺼번에 올릴 수 있는 글 수
+export const GUESTBOOK_SLOT_MS = 18 * 60 * 1000; // 찬 자리가 하나씩 비는 간격(하루 약 100개)
+export const GUESTBOOK_TEXT_MAX = 200;
+export const GUESTBOOK_NAME_MAX = 12;
+
 export const CHUNK_TIMESLICE_MS = 5000; // 5초마다 녹음 조각을 저장
 export const AUDIO_BITRATE_BPS = 24000; // 24kbps 말소리 녹음 (1시간 약 11MB)
 // 녹음 상한: 여러 사람이 쓰는 PC에서 끄는 걸 잊은 녹음이 계속 돌지 않게, 이만큼 녹음하면 저절로 끝내고 정리한다.
@@ -48,13 +54,18 @@ export const GEMINI_DEFAULT_BASE_URL = `https://${GEMINI_HOST}`;
 // 작업마다 최신 모델부터 쓴다. 붐비면 같은 모델로 기다렸다 다시 보내고, 하루 한도에 걸렸거나 없는 모델만 건너뛴다.
 // 받아적기 순서는 전용 모델(TRANSCRIBE_MODEL)이 실패했을 때 쓰는 대체 순서다. 초안·분석의 1순위(Hydrogen)는 하루 한도를 아끼려고 맨 뒤에 둔다.
 export const GEMINI_TRANSCRIBE_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-4-hydrogen"];
-// 초안·분석: 앞의 GEMINI_ANALYSIS_TOGETHER개를 한꺼번에 보내 가장 먼저 다 쓴 모델을 쓰고(속도 우선, 2026-12-18 사용자 결정),
-// 마지막 모델은 그 넷이 60초 동안 조용하거나 모두 실패했을 때 출발하는 최후의 보험이다(이전 세대 미리보기 모델이라 늦게 둔다).
+// 초안·분석: 앞의 GEMINI_ANALYSIS_TOGETHER개(Hydrogen·Helium)를 먼저 함께 보내고, GEMINI_ANALYSIS_WAVE_MS 안에
+// 끝난 답이 없으면 다음 GEMINI_ANALYSIS_WAVE개를 더 보낸다(2026-12-27 사용자 결정). 가장 먼저 온전한 답을 다 쓴 모델을 쓴다.
+// 45초: 실측에서 Helium이 low로 약 26초에 끝나, 늦거나 붐빌 때만 출발한다. 마지막 모델은 이전 세대 미리보기라 그 뒤에도 조용할 때만 쓰는 보험이다.
 // Helium(Gemini 4, 무료)은 2026-12-19에 넷째로 더했다. 한 번 정리할 때 하루 한도를 한 모델 더 쓴다.
 export const GEMINI_ANALYSIS_MODELS = ["gemini-4-hydrogen", "gemini-helium", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview"];
-export const GEMINI_ANALYSIS_TOGETHER = 4;
+export const GEMINI_ANALYSIS_TOGETHER = 2;
+export const GEMINI_ANALYSIS_WAVE = 2;
+export const GEMINI_ANALYSIS_WAVE_MS = 45000;
+// 붐빔(5xx)으로 실패해도 잠시 뒤 한 번 더 보낼 모델. 가장 빠른 모델이 503 한 번으로 빠지지 않게 한다.
+export const GEMINI_ANALYSIS_RETRY_BUSY = ["gemini-helium"];
 // 모델마다 정해 두는 생각(thinking) 수준. 적지 않은 모델은 모델 기본값을 쓴다(Hydrogen은 high, 3.8·3.6은 medium).
-// 초안·분석은 대본에 있는 사실을 정리하는 일이라 low로 낮춰 기다리는 시간을 줄인다. 거부하면 빼고 다시 보낸다(gemini-race.js).
+// 초안·분석은 모두 low로 둔다: Helium 실측에서 medium은 약 1.7배 걸렸고 관찰 정확도는 같았다(2026-12-27 사용자 결정). 거부하면 빼고 다시 보낸다(gemini-race.js).
 export const GEMINI_ANALYSIS_THINKING_LEVELS = {
   "gemini-4-hydrogen": "low",
   "gemini-helium": "low",
@@ -81,3 +92,7 @@ export const TRANSCRIBE_CONCURRENCY = 2;
 export const DRAFT_CHAR_LIMIT = 2000;
 // 초안을 쓸 때 모델에게 주는 상한. 모델이 한국어 글자 수를 정확히 못 세서 입력란 상한보다 낮춘다.
 export const DRAFT_TARGET_CHARS = 1800;
+// 대화 요약(주제별 회의록)의 상한: 긴 대화에서도 한눈에 읽히게
+export const SUMMARY_MAX_TOPICS = 8;
+export const SUMMARY_MAX_POINTS = 2;
+export const SUMMARY_MAX_TODOS = 8;

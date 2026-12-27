@@ -1,4 +1,4 @@
-// 대화 돌아보기 탭: 두 사람을 같은 기준으로 나란히 보여 준다(대화 흐름·말한 몫·말 빠르기·질문과 되물음·피드백에 쓸 재료).
+// 대화 돌아보기 탭: 맨 위에 대화 요약(주제별 회의록)을 두고, 두 사람을 같은 기준으로 나란히 보여 준다(대화 흐름·말한 몫·말 빠르기·질문과 되물음·피드백에 쓸 재료).
 // 두 사람은 색만이 아니라 이름 배지·좌우 위치로도 나눈다(색약). ●▲ 같은 기호는 ○/△(잘함/보통)처럼 정도로 읽혀 쓰지 않는다. 숫자는 점수가 아니라 센 값이고, 근거 인용을 앞에 둔다.
 // 초안 탭의 '플랫폼 기준에 닿은 문장'도 여기서 그린다. 모델이나 대본에서 온 글자는 모두 textContent로만 넣는다.
 import { formatSeconds } from "./metrics.js";
@@ -80,6 +80,61 @@ function evidence(analysis, summary, items) {
   }
   box.appendChild(ul);
   return box;
+}
+
+/** 누르면 대본의 그 줄로 가는 시각(시각을 모르면 줄 번호) */
+function jumpButton(analysis, line, onJump) {
+  const b = makeEl("button", "sm-time", lineTime(analysis, line));
+  b.type = "button";
+  b.title = "대본에서 보기";
+  b.setAttribute("aria-label", `${lineTime(analysis, line)} 대본에서 보기`);
+  b.addEventListener("click", () => onJump?.(line));
+  return b;
+}
+
+/** 대화 요약: 주제별 한두 줄 → 하기로 한 일 → 답을 못 들은 질문. 이름은 누가 말했는지가 중요한 줄에만 붙는다. */
+function summaryCard(analysis, order, onJump) {
+  const { summary } = analysis;
+  if (!summary) return null;
+  const line = (item) => {
+    const li = makeEl("li");
+    if (order.includes(item.speaker)) li.append(badge(order.indexOf(item.speaker), item.speaker), " ");
+    li.append(item.text);
+    return li;
+  };
+  const sec = card("대화 요약", `이야기한 순서대로 정리했어요. ${analysis.time.basis === "time" ? "시각을" : "줄 번호를"} 누르면 대본의 그 부분으로 가요.`);
+  if (summary.topics.length) {
+    const topics = makeEl("ol", "sm-topics");
+    for (const t of summary.topics) {
+      const li = makeEl("li");
+      const h = makeEl("h4", "", t.title);
+      h.append(jumpButton(analysis, t.line, onJump));
+      const ul = makeEl("ul");
+      ul.append(...t.points.map(line));
+      li.append(h, ul);
+      topics.appendChild(li);
+    }
+    sec.appendChild(topics);
+  }
+  const block = (title, items) => {
+    if (!items.length) return;
+    const box = makeEl("div", "sm-box");
+    const ul = makeEl("ul");
+    ul.append(...items);
+    box.append(makeEl("h4", "", title), ul);
+    sec.appendChild(box);
+  };
+  const withJump = (item) => {
+    const li = line(item);
+    if (item.line) li.append(" ", jumpButton(analysis, item.line, onJump));
+    return li;
+  };
+  block("하기로 한 일", summary.todos.map(withJump));
+  block(
+    "답을 못 들은 질문",
+    analysis.questions.filter((q) => !q.answered).map((q) => withJump({ line: q.line, speaker: q.speaker, text: q.ask || `“${shortQuote(q.quote)}”` }))
+  );
+  return sec;
 }
 
 const FLOW_CLASS = { 미션: "flow-m", "칭찬·비판": "flow-f", 스몰톡: "flow-s" };
@@ -284,7 +339,7 @@ function materialCard(analysis, order) {
 
 /**
  * 돌아보기 탭 전체를 그린다.
- * view = { analysis(buildAnalysis 결과), roles, partial, notice(맨 위에 띄울 주의 한 줄) }
+ * view = { analysis(buildAnalysis 결과), roles, partial, notice(맨 위에 띄울 주의 한 줄), onJump(대본의 줄 번호로 가기) }
  */
 export function renderReflectionView(container, view) {
   container.innerHTML = "";
@@ -307,6 +362,7 @@ export function renderReflectionView(container, view) {
     container.appendChild(makeEl("p", "notice-inline", "이번에는 AI 관찰을 받지 못해 브라우저가 계산한 지표만 보여 드려요."));
   }
   for (const sec of [
+    summaryCard(analysis, order, view.onJump),
     flowCard(analysis, order),
     talkCard(analysis, order),
     rateCard(analysis, order),
@@ -316,7 +372,7 @@ export function renderReflectionView(container, view) {
     if (sec) container.appendChild(sec);
   }
   container.appendChild(
-    makeEl("p", "rv-foot", "대화 흐름의 구간, 질문, 재료는 AI가 대본에서 고른 것이라 틀릴 수 있어요.")
+    makeEl("p", "rv-foot", "대화 요약은 AI가 썼고, 대화 흐름의 구간과 질문·재료도 AI가 대본에서 골랐어요. 틀릴 수 있어요.")
   );
 }
 

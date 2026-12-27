@@ -3,7 +3,7 @@
 // - 모델은 대화 흐름 구간·질문·되물음·피드백·개념 설명처럼 판단이 필요한 줄만 표시하고, 세는 일은 여기서 한다.
 // - 판정 기준 숫자를 박아 두지 않는다: 일어났는지만 보거나, 이 대화 안에서 비교한다.
 // 모두 순수 함수라 DOM 없이 테스트할 수 있다.
-import { TRANSCRIBE_MODEL } from "./constants.js";
+import { SUMMARY_MAX_POINTS, SUMMARY_MAX_TODOS, SUMMARY_MAX_TOPICS, TRANSCRIBE_MODEL } from "./constants.js";
 
 /** 긴 혼자 말하기: 이 대화 발언 길이의 상위 몇 %인가(경계 초는 대화마다 달라진다) */
 export const LONG_TURN_TOP = 0.1;
@@ -169,6 +169,41 @@ function normalizeQuoted(list, lines, speakerOf, { requireSpeaker = true } = {})
   return out.sort((a, b) => a.line - b.line);
 }
 
+// ── 대화 요약(모델이 쓴 주제별 회의록. 누가 말했는지는 줄 번호로 대본에서 찾는다) ──
+
+const summaryText = (v) => String(v || "").replace(/\s+/g, " ").replace(/^[-•·]\s*/, "").trim().replace(/(?<!\.)\.$/, "");
+
+/**
+ * 모델의 summary를 다듬는다. 줄 번호가 대본 밖이거나 글이 빈 항목은 버린다.
+ * speakerOf(줄): 그 줄을 말한 사람. 구간의 화자를 맞바꾸거나 멘토·팀으로 바꿔도 이름이 따라가게, 이름은 모델에게 받지 않는다.
+ * 돌려줌: { topics: [{ line, title, points: [{ line, text, speaker }] }], todos: [{ line, text, speaker }] } · 쓸 것이 없으면 null
+ */
+export function normalizeSummary(raw, lineCount, speakerOf) {
+  const lineIn = (v) => {
+    const n = toInt(v);
+    return n !== null && n >= 1 && n <= lineCount ? n : null;
+  };
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const topics = list(raw?.topics)
+    .map((t) => {
+      const points = list(t?.points)
+        .map((p) => ({ line: lineIn(p?.line), text: summaryText(p?.text), byName: p?.byName === true }))
+        .filter((p) => p.text)
+        .slice(0, SUMMARY_MAX_POINTS)
+        .map(({ line, text, byName }) => ({ line, text, speaker: byName && line ? speakerOf(line) : "" }));
+      return { line: lineIn(t?.line) ?? points.find((p) => p.line)?.line ?? null, title: summaryText(t?.title), points };
+    })
+    .filter((t) => t.title && t.points.length && t.line)
+    .sort((a, b) => a.line - b.line)
+    .slice(0, SUMMARY_MAX_TOPICS);
+  const todos = list(raw?.todos)
+    .map((t) => ({ line: lineIn(t?.line), text: summaryText(t?.text) }))
+    .filter((t) => t.text)
+    .slice(0, SUMMARY_MAX_TODOS)
+    .map((t) => ({ ...t, speaker: t.line ? speakerOf(t.line) : "" }));
+  return topics.length || todos.length ? { topics, todos } : null;
+}
+
 // ── 대화 흐름(모델이 고른 구간 시작 줄 → 브라우저가 길이를 잰다) ──
 
 export const FLOW_KINDS = ["미션", "칭찬·비판", "스몰톡"];
@@ -281,7 +316,7 @@ export function buildAnalysis(entries, raw = {}, sections = [], mission = null) 
   for (const e of withSpeakers) if (e.speaker !== "불명" && !speakers.includes(e.speaker)) speakers.push(e.speaker);
 
   const time = computeTimeMetrics(withSpeakers, sections);
-  const questions = normalizeQuoted(raw.questions, lines, speakerOf).map((q) => ({ line: q.line, speaker: q.speaker, quote: q.quote, answered: q.answered === true }));
+  const questions = normalizeQuoted(raw.questions, lines, speakerOf).map((q) => ({ line: q.line, speaker: q.speaker, quote: q.quote, answered: q.answered === true, ask: q.answered === true ? "" : summaryText(q.ask) }));
   const confusions = normalizeQuoted(raw.confusions, lines, speakerOf).map((c) => ({ line: c.line, speaker: c.speaker, quote: c.quote }));
   const feedbacks = normalizeQuoted(raw.feedbacks, lines, speakerOf).map((f) => ({
     line: f.line,
@@ -295,6 +330,7 @@ export function buildAnalysis(entries, raw = {}, sections = [], mission = null) 
     return { line: x.line, speaker: x.speaker, quote: x.quote, term: missionTermOf(name, mission) || name };
   });
   const flow = buildFlow(raw.flow, withSpeakers, sections);
+  const summary = normalizeSummary(raw.summary, entries.length, speakerOf);
   const terms = missionTermsInTalk(mission, withSpeakers, explanations);
 
   const per = Object.fromEntries(
@@ -331,6 +367,7 @@ export function buildAnalysis(entries, raw = {}, sections = [], mission = null) 
     feedbacks,
     explanations,
     flow,
+    summary,
     terms,
     roles: normalizeRoles(raw.roles, speakers, { lines, questionCounts: Object.fromEntries(speakers.map((s) => [s, per[s].questions])) }),
     hasObservations

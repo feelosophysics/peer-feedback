@@ -56,7 +56,7 @@ node server.mjs
 
 브라우저에 `http://localhost:8765`가 열립니다. Pull Request를 보내기 전에 `node --test tests/*.test.mjs`로 테스트를 돌려 주세요.
 
-받아적기는 `gemini-transcribe-1`을 먼저 쓰고, 실패하면 일반 Gemini 모델로 넘어갑니다. 초안·분석은 일반 Gemini 모델 여러 개에 함께 보내, 초안 두 개를 온전히 담은 답 가운데 가장 먼저 온 것을 씁니다. 모델 순서는 `src/constants.js`, 초안·분석의 재시도 규칙은 `src/gemini-race.js`, 받아적기의 재시도 규칙은 `src/provider-transcribe.js`에 있습니다.
+받아적기는 `gemini-transcribe-1`을 먼저 쓰고, 실패하면 일반 Gemini 모델로 넘어갑니다. 초안·분석은 Hydrogen과 Helium에 먼저 보내고, 45초 안에 끝난 답이 없으면 다른 일반 모델에도 보냅니다. 초안 두 개를 온전히 담은 답 가운데 가장 먼저 온 것을 씁니다. 모델 순서는 `src/constants.js`, 초안·분석의 재시도 규칙은 `src/gemini-race.js`, 받아적기의 재시도 규칙은 `src/provider-transcribe.js`에 있습니다.
 
 QR 생성에 [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 1.4.4(MIT)를 `vendor/qrcode.js`로 함께 둡니다.
 
@@ -67,13 +67,14 @@ QR 생성에 [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generato
 
 두 사람을 같은 기준으로 나란히 보여 줍니다. API 키로 받아적었을 때만 나옵니다(화자 구분과 말한 시각이 필요해서). 팀 미션에서는 멘토와 팀을 나란히 놓습니다.
 
+- **대화 요약:** 이야기한 순서대로 주제마다 한두 줄, 하기로 한 일, 답을 못 들은 질문. 시각을 누르면 대본의 그 부분으로 갑니다.
 - **대화 흐름:** 미션 이야기 · 칭찬·비판 · 스몰톡에 쓴 시간, 대화에 나온 미션 용어와 누가 설명했는지
 - **말한 몫:** 두 사람이 말한 시간의 비율과 가장 길게 말한 차례
 - **말 빠르기:** 초당 한글 음절 수(서울 화자 자연 발화 약 4.0–4.2음절을 참고로 표시)
 - **질문과 되물음:** 질문이 답을 받았는지, 헷갈려 되물은 때
 - **피드백에 쓸 재료:** 구체성 · 건설성 · 기술적 정확성마다 대화에서 그 기준을 채울 만한 말
 
-시간과 빠르기는 받아적기 시각으로 브라우저가 계산하고, 구간·질문·재료는 AI가 대본에서 고릅니다. 정해 둔 합격 기준은 없고, 대화에서 일어난 일만 보여 줍니다.
+시간과 빠르기는 받아적기 시각으로 브라우저가 계산하고, 요약은 AI가 쓰며, 구간·질문·재료는 AI가 대본에서 고릅니다. 정해 둔 합격 기준은 없고, 대화에서 일어난 일만 보여 줍니다.
 
 </details>
 
