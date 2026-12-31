@@ -10,13 +10,28 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
+  <!-- 항해 배경. 그릴 수 없으면 styles.css의 파란 바탕이 보인다 -->
+  <div class="ocean" aria-hidden="true">
+    <canvas id="oceanCanvas"></canvas>
+    <svg class="ocean-gulls" viewBox="0 0 200 90"><g fill="#fff"><path d="M10 40Q32 14 52 36Q76 16 98 42Q74 32 56 46Q50 52 44 46Q30 32 10 40Z"/><path d="M120 22Q134 6 146 20Q162 8 176 24Q160 18 149 27Q145 30 141 27Q132 18 120 22Z" opacity=".85"/><path d="M130 74Q140 63 149 73Q160 64 170 76Q159 71 151 78Q148 80 145 78Q138 71 130 74Z" opacity=".7"/></g></svg>
+  </div>
+
   <div class="container">
     <header class="topbar">
       <button id="btnHome" class="topbar-title" type="button" title="처음 화면으로"><svg class="home-icon" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M3.5 10.6 12 3.8l8.5 6.8V19a1.2 1.2 0 0 1-1.2 1.2h-4.6v-5.6H9.3v5.6H4.7A1.2 1.2 0 0 1 3.5 19z" fill="currentColor"/></svg><span>동료평가 피드백</span></button>
       <div class="topbar-right">
         <button id="btnFeedback" class="memo-btn" type="button" aria-haspopup="dialog">의견 보내기</button>
+        <button id="btnOcean" class="memo-btn hidden" type="button" aria-expanded="false" aria-controls="oceanMenu">배경</button>
         <button id="btnMemo" class="memo-btn" type="button" aria-expanded="false" aria-controls="memoPanel" title="메모장 여닫기">메모</button>
         <button id="connectionChip" class="conn-chip" type="button" title="Gemini API 키 연결 열기">Gemini API 키 없음 · 연결하기</button>
+        <div id="oceanMenu" class="ocean-menu hidden" role="group" aria-label="배경">
+          <div class="ocean-picks">
+            <label class="ocean-pick"><input type="radio" name="oceanTheme" value="dawn" /><canvas width="240" height="180"></canvas><span>해 뜰 녘</span></label>
+            <label class="ocean-pick"><input type="radio" name="oceanTheme" value="whale" /><canvas width="240" height="180"></canvas><span>고래 바다</span></label>
+            <label class="ocean-pick"><input type="radio" name="oceanTheme" value="night" /><canvas width="240" height="180"></canvas><span>달밤</span></label>
+          </div>
+          <label class="switch"><input id="oceanMoving" type="checkbox" /><i aria-hidden="true"></i><span><b>배경 움직이기</b><small>끄면 그림처럼 멈춰 있어요.</small></span></label>
+        </div>
       </div>
     </header>
 

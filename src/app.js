@@ -28,6 +28,7 @@ import {
   saveSessionBackup
 } from "./storage.js";
 import { createMissionPref } from "./mission-pref.js";
+import { setupOcean } from "./ocean-view.js";
 import { MISSIONS, findMission } from "./missions.js";
 import { canTranscribeAudio, generateJson, modelSkipMemory, transcribeSegment, transcribeSegmentEarly } from "./llm.js";
 import { addTimingNote, createTiming, markPhase, summarizeTiming, timingToText } from "./timing.js";
@@ -111,6 +112,7 @@ const lease = createDataLease({ storage: window.localStorage });
 const memo = createMemo({ storage: window.localStorage });
 // 마지막에 고른 미션도 같은 기한으로 기억한다(앞사람의 미션이 다음 사람에게 골라져 있지 않게).
 const missionPref = createMissionPref({ storage: window.localStorage });
+let ocean = null; // 항해 배경(init에서 켠다)
 // 고친 지시(말투·초안 규칙·형식 예시)도 메모장과 같은 기한을 따른다.
 const promptEdits = createPromptOverrides({ storage: window.localStorage });
 // 다른 탭에서 기다리는 사람에게 완료·멈춤을 탭 제목과 아이콘으로 알린다.
@@ -180,6 +182,7 @@ function goTo(screen) {
   state.screen = screen;
   el.resultReady.classList.add("hidden");
   showScreen(screen);
+  ocean?.setScreen(screen);
   // 녹음·정리·결과로 이어지는 동안에는 펼쳐 읽던 글을 그대로 둔다. 첫 화면은 다음 사람이 볼 수 있어 처음 모습으로 돌린다.
   if (screen === "home") guestbook?.fold();
   guestbook?.refresh();
@@ -1914,6 +1917,12 @@ function showEnvNotice() {
 
 async function init() {
   clearLegacyLocalKeys();
+  // 배경은 꾸밈이라, 켜지 못해도 앱은 그대로 쓸 수 있어야 한다.
+  try {
+    ocean = setupOcean({ storage: window.localStorage, onLog: log });
+  } catch (err) {
+    log(`배경을 켜지 못했어요: ${err.message}`, "warn");
+  }
   showEnvNotice();
   if (missionPref.isExpired()) missionPref.clear();
   renderMissionOptions(el.missionSelect, MISSIONS, missionPref.get());

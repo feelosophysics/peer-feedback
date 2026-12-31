@@ -24,6 +24,8 @@ const SRC_DIR_PATH = path.join(__dirname, "src");
 // 폰용 키 QR 페이지와 QR 생성 라이브러리(정해진 두 파일만 제공)
 const KEY_QR_HTML_PATH = path.join(__dirname, "key-qr.html");
 const QRCODE_JS_PATH = path.join(__dirname, "vendor", "qrcode.js");
+// 항해 배경에 쓰는 그림(정해진 파일만 제공)
+const OCEAN_IMAGES = new Set(["sailboat-dawn", "sailboat-day", "paper-boat", "whale", "lighthouse"].map((name) => `/images/${name}.webp`));
 
 function parseCliArgs(argv) {
   let port = DEFAULT_PORT;
@@ -94,6 +96,9 @@ async function resolveAllowedStaticFile(pathname) {
   }
   if (pathname === "/vendor/qrcode.js") {
     return { ok: true, filePath: QRCODE_JS_PATH, contentType: "text/javascript; charset=utf-8", label: "vendor/qrcode.js" };
+  }
+  if (OCEAN_IMAGES.has(pathname)) {
+    return { ok: true, filePath: path.join(__dirname, pathname), contentType: "image/webp", label: pathname.slice(1) };
   }
   if (pathname.startsWith("/src/")) {
     const filename = pathname.slice("/src/".length);

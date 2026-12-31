@@ -671,6 +671,44 @@ body::before {
     linear-gradient(180deg, var(--sea-top) 0%, #1f56bf 42%, #163f8e 74%, var(--sea-deep) 100%);
 }
 
+/* ── 항해 배경 ── 고른 장면을 캔버스에 그려 위의 파란 바탕을 덮는다. 메모장이 옆에 놓이는 너비에서는 그만큼 비켜 준다. */
+.ocean { --side: max(0px, calc((100vw - 640px) / 2)); position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+.ocean canvas { display: block; width: 100%; height: 100%; opacity: 0; transition: opacity 0.6s; }
+.ocean canvas.is-ready { opacity: 1; }
+.ocean-gulls { display: none; position: absolute; top: 11vh; right: calc(var(--side) * 0.5); width: clamp(80px, calc(var(--side) * 0.36), 170px); animation: gulls 26s ease-in-out infinite alternate; }
+[data-ocean="dawn"] .ocean canvas.is-ready + .ocean-gulls { display: block; }
+.ocean-still .ocean-gulls { animation: none; }
+@keyframes gulls { to { transform: translate(60px, -20px); } }
+@media (min-width: 1020px) { .memo-open .ocean { --side: max(0px, calc((100vw - 980px) / 2)); right: 340px; } }
+
+/* 배경 고르기: 위쪽 단추 아래로 펼친다 */
+.topbar-right { position: relative; }
+/* 단추가 넷이라 한 줄에 들도록 여백을 줄이고 양옆으로 조금 넓힌다 */
+@media (min-width: 640px) {
+  .topbar { gap: 6px; margin: 0 -10px; }
+  .topbar-right { gap: 6px; }
+  .topbar-title, .memo-btn, .conn-chip { white-space: nowrap; }
+  .memo-btn, .conn-chip { padding-left: 11px; padding-right: 11px; }
+}
+@media (max-width: 639px) {
+  .topbar, .topbar-right { flex-wrap: wrap; }
+  .topbar-title, .memo-btn, .conn-chip { white-space: nowrap; }
+  .topbar-right { width: 100%; }
+  .ocean-menu { right: auto; left: 0; }
+}
+/* 밝은 물결이나 배 위에 놓여도 읽히게 */
+.hero-sub, .screen > .fine, [role="tabpanel"] > .fine, .rv-foot, .audit-details summary, .rec-label { text-shadow: 0 1px 8px rgba(8, 30, 66, 0.75); }
+.consent-note { padding: 8px 12px; border-radius: 14px; background: rgba(11, 42, 85, 0.5); }
+.ocean-menu { position: absolute; top: calc(100% + 10px); right: 0; z-index: 15; width: min(392px, calc(100vw - 40px)); padding: 18px 18px 10px; border-radius: var(--radius); background: var(--surface); box-shadow: 0 14px 44px rgba(8, 30, 66, 0.38); }
+.ocean-picks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 8px; }
+.ocean-pick { position: relative; font-size: 14px; font-weight: 600; text-align: center; color: var(--text-muted); cursor: pointer; }
+.ocean-pick input { position: absolute; opacity: 0; }
+.ocean-pick canvas { display: block; width: 100%; aspect-ratio: 4 / 3; margin-bottom: 6px; border-radius: 12px; background: #163f8e; box-shadow: 0 0 0 1px var(--border-strong); }
+.ocean-pick:hover canvas { box-shadow: 0 0 0 2px var(--text-subtle); }
+.ocean-pick input:checked ~ span { color: var(--primary-hover); }
+.ocean-pick input:checked ~ canvas { box-shadow: 0 0 0 3px var(--primary); }
+.ocean-pick input:focus-visible ~ canvas { outline: 2px solid var(--text); outline-offset: 4px; }
+
 /* 바다 위에 바로 놓인 글 */
 .topbar-title, .hero-title, .page-title, .rec-label { color: var(--on-sea); }
 /* 제목이 처음 화면으로 가는 버튼임을 알게: 집 아이콘과 옅은 알약 바탕, 올리면 더 짙게 */

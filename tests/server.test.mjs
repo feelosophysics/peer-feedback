@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
+import { readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -127,6 +128,18 @@ test("server.mjs serves static ES modules and blocks path traversal", async (t) 
     assert.equal(qrLibRes.headers["content-type"], "text/javascript; charset=utf-8");
     const otherVendor = await rawHttpRequest({ port: boundPort, reqPath: "/vendor/other.js" });
     assert.notEqual(otherVendor.status, 200);
+
+    // 항해 배경 그림: 코드가 쓰는 그림은 모두 나가고, 목록에 없는 이름은 막힌다
+    const scene = readFileSync(path.join(PROJECT_DIR, "src", "ocean-scene.js"), "utf8");
+    const names = [...new Set(scene.match(/THEME_IMAGES = \{([\s\S]*?)\};/)[1].match(/"[a-z-]+"/g).map((s) => s.slice(1, -1)))];
+    assert.equal(names.length, 5);
+    for (const name of names) {
+      const res = await rawHttpRequest({ port: boundPort, reqPath: `/images/${name}.webp` });
+      assert.equal(res.status, 200, `${name}.webp should return 200`);
+      assert.equal(res.headers["content-type"], "image/webp");
+    }
+    const otherImage = await rawHttpRequest({ port: boundPort, reqPath: "/images/other.webp" });
+    assert.equal(otherImage.status, 404);
   });
 
   await t.test("blocks path traversal and non-allowlisted repository files", async () => {

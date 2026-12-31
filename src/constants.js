@@ -12,6 +12,7 @@ export const DATA_LEASE_STORAGE = "peer_feedback_data_lease_v1";
 export const MEMO_STORAGE = "peer_feedback_memo_v1"; // 메모장: { text, use, stamp, touchedAt }
 export const PROMPT_EDIT_STORAGE = "peer_feedback_prompt_edit_v1"; // 고친 지시: { edits: { tone, rules, example }, touchedAt }
 export const MISSION_PREF_STORAGE = "peer_feedback_mission";
+export const OCEAN_STORAGE = "peer_feedback_ocean_v1"; // 항해 배경: { theme, moving }
 export const MODEL_SKIP_STORAGE = "peer_feedback_model_skip_v1"; // 하루 한도에 걸렸거나 없는 모델을 건너뛰는 기억
 // 모두 지운 뒤 페이지를 새로 열 때 한 번 보여 줄 알림(sessionStorage): { message, level }
 export const FLASH_STORAGE = "peer_feedback_flash_v1";
