@@ -831,3 +831,37 @@ body::before {
 .gb-emoji-note:empty { display: none; }
 .gb-nav { display: flex; gap: 16px; font-size: 14px; }
 .result-ready { position: sticky; bottom: 16px; z-index: 10; display: flex; align-items: center; justify-content: center; gap: 14px; width: fit-content; margin: 16px auto 0; padding: 10px 12px 10px 20px; border-radius: 999px; background: var(--surface); box-shadow: 0 6px 24px rgba(11, 42, 85, 0.35); font-size: 15px; font-weight: 600; }
+
+/* ── 둘러보기: 첫 화면의 버튼과 예시 창 ── */
+.tour-open { align-self: center; margin-top: 14px; padding: 9px 18px; border: 1px solid rgba(255, 255, 255, 0.55); border-radius: 999px; background: rgba(11, 42, 85, 0.5); font: inherit; font-size: 15px; font-weight: 600; color: var(--on-sea); cursor: pointer; transition: background 0.15s; }
+.tour-open:hover { background: rgba(11, 42, 85, 0.72); }
+.tour-open:focus-visible { outline: 3px solid var(--sun); outline-offset: 2px; }
+.tour-dialog { width: min(680px, calc(100vw - 32px)); }
+.tour-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+.tour-dialog .sheet-sub { margin-bottom: 14px; }
+.tour-dialog .tabs { align-self: flex-start; max-width: 100%; background: var(--bg); }
+.tour-dialog .tab { color: var(--text-muted); }
+.tour-dialog .tab.is-active { color: var(--text); }
+.tour-dialog .tab:not(.is-active):hover { background: rgba(0, 0, 0, 0.05); }
+.tour-body { flex: 1; min-height: 0; margin: 14px -26px 0; padding: 2px 26px 14px; overflow-y: auto; }
+.tour-body:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.tour-label { margin: 0 0 8px; font-size: 15px; font-weight: 700; color: var(--text-muted); }
+.tour-talk { display: grid; gap: 6px; margin-bottom: 14px; padding: 12px 16px; border-radius: 14px; background: var(--bg); }
+.tour-talk p { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 15px; line-height: 1.6; }
+.tour-result { padding: 10px 16px; border: 1px solid var(--border-strong); border-radius: 14px; font-size: 15px; line-height: 1.65; }
+.tour-result + .tour-result { margin-top: 10px; }
+.tour-result p { margin: 0; }
+.tour-result .tour-to { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 13px; color: var(--text-sub); }
+.tour-draft, .tour-dialog .rv-card, .tour-dialog .who { border: 1px solid var(--border); }
+.tour-draft { padding: 16px 18px 8px; border-radius: var(--radius); }
+.tour-draft + .tour-draft { margin-top: 12px; }
+.tour-draft-text { margin: 8px 0 0; font-size: 15px; line-height: 1.75; white-space: pre-wrap; }
+.tour-dialog .rv-foot { color: var(--text-sub); text-shadow: none; }
+.tour-dialog .transcript-view { max-height: none; }
+.tour-foot { display: flex; align-items: center; gap: 16px; margin: 0 -26px; padding: 16px 26px 0; border-top: 1px solid var(--border); }
+.tour-foot p { flex: 1; margin: 0; font-size: 13px; line-height: 1.55; color: var(--text-sub); }
+.tour-foot .btn-primary { flex: none; }
+@media (max-width: 520px) {
+  .tour-dialog .tab { padding: 8px 10px; font-size: 14px; }
+  .tour-foot { flex-direction: column; align-items: stretch; gap: 10px; }
+}

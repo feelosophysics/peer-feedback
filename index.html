@@ -89,6 +89,8 @@
         <span class="rec-label">녹음 시작</span>
       </button>
       <p id="consentNote" class="fine center consent-note"></p>
+      <!-- 녹음하기 전에 무엇이 나오는지 지어낸 예시로 보여 준다(src/tour-view.js) -->
+      <button id="btnTour" class="tour-open" type="button" aria-haspopup="dialog">예시로 둘러보기 <span aria-hidden="true">›</span></button>
 
       <!-- AI에게 보내는 지시는 녹음 끝내기 확인창과 결과 화면에 보여 준다. 여기서는 고친 지시가 남아 있을 때만 알린다:
            여러 사람이 쓰는 컴퓨터라 앞사람이 고친 지시가 모르는 사이 쓰이지 않게, QR로 불러온 지시가 들어왔는지 보이게. -->
@@ -536,6 +538,31 @@
     </div>
     <p id="carryWhat" class="help-text"></p>
     <p class="fine">이제 이 QR 하나가 키 QR을 대신해요. 다음에 ‘키 연결 → 카메라 켜기’로 그 사진을 비추면 키와 지시가 함께 들어와요. 링크가 열리지 않으면 이 화면의 QR을 폰으로 찍어 두어도 읽혀요. 어느 사진이든 비출 때는 확대해 QR을 크게 보여 주세요.</p>
+  </dialog>
+
+  <!-- 둘러보기: 지어낸 예시로 결과를 미리 본다. 내용은 src/tour-sample.js -->
+  <dialog id="tourDialog" class="sheet-dialog tour-dialog" aria-labelledby="tourTitle">
+    <form method="dialog" class="sheet-close">
+      <button class="icon-btn" type="submit" aria-label="닫기">✕</button>
+    </form>
+    <h2 id="tourTitle" class="sheet-title">대화가 이렇게 정리돼요</h2>
+    <p class="sheet-sub">지어낸 짧은 대화로 만든 예시예요.</p>
+    <div id="tourTabs" class="tabs" role="tablist" aria-label="예시 보기">
+      <button id="tourTabGlance" class="tab" type="button" role="tab" aria-controls="tourGlance" data-tour="glance">한눈에</button>
+      <button id="tourTabDrafts" class="tab" type="button" role="tab" aria-controls="tourDrafts" data-tour="drafts">초안</button>
+      <button id="tourTabReflection" class="tab" type="button" role="tab" aria-controls="tourReflection" data-tour="reflection">대화 돌아보기</button>
+      <button id="tourTabTranscript" class="tab" type="button" role="tab" aria-controls="tourTranscript" data-tour="transcript">대본</button>
+    </div>
+    <div id="tourBody" class="tour-body" tabindex="0" role="region" aria-labelledby="tourTitle">
+      <div id="tourGlance" role="tabpanel" aria-labelledby="tourTabGlance"></div>
+      <div id="tourDrafts" class="hidden" role="tabpanel" aria-labelledby="tourTabDrafts"></div>
+      <div id="tourReflection" class="hidden" role="tabpanel" aria-labelledby="tourTabReflection"></div>
+      <div id="tourTranscript" class="hidden" role="tabpanel" aria-labelledby="tourTabTranscript"></div>
+    </div>
+    <div class="tour-foot">
+      <p>초안과 대화 돌아보기는 Gemini API 키를 연결하면 나와요. 키가 없으면 말한 사람 구분 없는 대본만 받아요.</p>
+      <button id="btnTourNext" class="btn-primary" type="button"></button>
+    </div>
   </dialog>
 
   <!-- 업데이트 내역: 내용은 src/changelog.js -->

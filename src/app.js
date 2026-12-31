@@ -49,6 +49,7 @@ import { DRAFT_WAIT_USUAL, draftWaitNote } from "./wait-note.js";
 import { createLiveTranscriber } from "./live-transcribe.js";
 import { deleteOpenInteractions, missionVocabulary } from "./provider-transcribe.js";
 import { setupChangelog } from "./changelog-view.js";
+import { setupTour } from "./tour-view.js";
 import { createCountGate, createUsageCounter, isCountedHost } from "./usage-count.js";
 import { createGuestbook } from "./guestbook.js";
 import { setupGuestbook } from "./guestbook-view.js";
@@ -1797,6 +1798,7 @@ function bindEvents() {
     if (e.target === el.wayDialog) el.wayDialog.close();
   });
   setupChangelog(el);
+  setupTour(el);
   // 의견 보내기: 읽기만 하는 창이라 바깥을 눌러도 닫는다.
   el.btnFeedback.addEventListener("click", () => el.feedbackDialog.showModal());
   el.feedbackDialog.addEventListener("click", (e) => {
